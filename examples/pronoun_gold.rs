@@ -32,7 +32,7 @@
 
 use anyhow::{Context, Result};
 use benepar_rs::mentions::{self, Kind, Mention};
-use benepar_rs::{model, text};
+use benepar_rs::{model, resolve, text};
 use clap::Parser as _;
 use std::io::Write;
 use std::path::PathBuf;
@@ -73,6 +73,9 @@ struct Draft {
     reasoning_effort: Option<String>,
     #[arg(long, default_value = "llm-cache")]
     cache: PathBuf,
+    /// Use the second resolver (resolve.rs)
+    #[arg(long)]
+    new: bool,
 }
 
 #[derive(clap::Args)]
@@ -88,6 +91,9 @@ struct Score {
     /// Print every miss
     #[arg(long)]
     verbose: bool,
+    /// Use the second resolver (resolve.rs)
+    #[arg(long)]
+    new: bool,
 }
 
 struct Doc {
@@ -95,7 +101,7 @@ struct Doc {
     all: Vec<Mention>,
 }
 
-fn parse(model_dir: &PathBuf, text_path: &PathBuf, threads: usize) -> Result<Doc> {
+fn parse(model_dir: &PathBuf, text_path: &PathBuf, threads: usize, new: bool) -> Result<Doc> {
     let data = std::fs::read_to_string(text_path)?;
     let mut sents = Vec::new();
     for p in data.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -103,16 +109,23 @@ fn parse(model_dir: &PathBuf, text_path: &PathBuf, threads: usize) -> Result<Doc
     }
     let mut parser = model::Parser::load(model_dir).context("loading model")?;
     eprintln!("parsing {} sentences", sents.len());
-    let mut all = Vec::new();
-    let mut i = 0;
+    let mut trees = Vec::new();
     for chunk in sents.chunks(200) {
         for r in parser.parse_sentences_lenient(chunk, 1, 1, threads) {
             let p = r.map_err(|e| anyhow::anyhow!("parse failed: {e}"))?;
-            all.extend(mentions::mentions(&p.trees[0].1, i));
-            i += 1;
+            trees.push(p.trees[0].1.clone());
         }
     }
-    mentions::resolve(&mut all);
+    let all = if new {
+        resolve::to_mentions(&resolve::analyze(&trees))
+    } else {
+        let mut all = Vec::new();
+        for (i, t) in trees.iter().enumerate() {
+            all.extend(mentions::mentions(t, i));
+        }
+        mentions::resolve(&mut all);
+        all
+    };
     Ok(Doc { sents, all })
 }
 
@@ -149,7 +162,7 @@ Give only the answer, no explanation.\n\n{context}\nMarked pronoun: {word}"
 }
 
 fn draft(a: Draft) -> Result<()> {
-    let doc = parse(&a.model_dir, &a.text, a.threads)?;
+    let doc = parse(&a.model_dir, &a.text, a.threads, a.new)?;
     let mut client = Client::from_env(&a.model, a.reasoning_effort.clone(), &a.cache, a.rpm, 512)?;
     let mut f = std::fs::File::create(&a.out)?;
     writeln!(f, "sentence\tword\tpronoun\tantecedent\tresolver")?;
@@ -202,7 +215,7 @@ fn canonical<'a>(aliases: &'a [Vec<String>], text: &str) -> Option<&'a str> {
 }
 
 fn score(a: Score) -> Result<()> {
-    let doc = parse(&a.model_dir, &a.text, a.threads)?;
+    let doc = parse(&a.model_dir, &a.text, a.threads, a.new)?;
     let gold = std::fs::read_to_string(&a.gold)?;
     let aliases: Vec<Vec<String>> = gold
         .lines()

@@ -16,6 +16,7 @@ pub mod lexicon;
 pub mod mentions;
 pub mod model;
 pub mod pronominalize;
+pub mod resolve;
 pub mod skeleton;
 #[allow(dead_code)]
 pub mod spm;
