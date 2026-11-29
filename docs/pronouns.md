@@ -351,9 +351,16 @@ and chains (5.2) use only clear resolutions.
   with its antecedent, drafted by a chat model and scored by
   examples/pronoun_gold.rs with alias groups for the characters. First
   resolver (mentions.rs): 61.0% overall; his 83, he 80, she 61, her 50,
-  it 38. Second resolver (resolve.rs, `--new`): 86.1% overall; he 93,
-  his 93, her 92, she 91, it 76. The draft was corrected by hand where
+  it 38. Second resolver (resolve.rs, `--new`): 86.9% overall; he 95,
+  his 95, her 92, she 91, it 76. The draft was corrected by hand where
   the misses showed it wrong (docs/errors.md, group 8).
+- Second story: "A Scandal in Bohemia" (508 pronouns), gold drafted the
+  same way but not yet corrected by hand, so part of the misses are the
+  draft's. Second resolver: 65.7% overall; he 83, his 84, she 64, her 64,
+  it 49. The rules added for it (a note that "says" something is not a
+  speaker, a talk retold inside a quote, "your Majesty", "the Temple",
+  "said Holmes, springing", a name with a hyphen) left the first story
+  at 86.9.
 
 ## 10. What the code does not do yet
 

@@ -116,6 +116,9 @@ pub struct Mention {
     pub quote: Option<usize>,
     // the subject of a verb of speaking
     pub speaker: bool,
+    // in a phrase that is a direct part of its clause but not of the verb
+    // phrase: a fronted "To Holmes" or "In his eyes"
+    pub fronted: bool,
     // "my friend Sherlock Holmes", "his son, my stepfather": the mention
     // this one stands in apposition to
     pub apposed_to: Option<usize>,
@@ -261,8 +264,12 @@ fn attribute(doc: &mut Doc) {
             .filter(|(_, m)| m.speaker && m.sentence >= a && m.sentence <= b && !inside(doc, m, q))
             .find_map(|(i, m)| match m.kind {
                 Kind::Pronoun if m.person == 3 => m.antecedent,
-                // "I gasped": the narrator speaks
-                Kind::Pronoun if m.person == 1 && m.number != Number::Plural && m.quote.is_none() => Some(i),
+                // "I gasped": the narrator speaks; inside a quote, the one
+                // telling the story
+                Kind::Pronoun if m.person == 1 && m.number != Number::Plural => match m.quote {
+                    None => Some(i),
+                    Some(pq) => doc.quotes[pq].speaker,
+                },
                 Kind::Pronoun => None,
                 _ => Some(i),
             });
@@ -277,11 +284,20 @@ fn attribute(doc: &mut Doc) {
         let speaker = match named {
             Some(s) => Some(s),
             None => {
-                // two people talking in turns: the speaker before the last one
-                let last = (0..q).rev().find_map(|p| doc.quotes[p].speaker);
-                let before = (0..q).rev().filter_map(|p| doc.quotes[p].speaker).find(|&s| last.is_some_and(|l| !same(doc, l, s)));
-                let last_addressee = (0..q).rev().find(|&p| doc.quotes[p].speaker.is_some()).and_then(|p| doc.quotes[p].addressees.first().copied());
+                // two people talking in turns: the speaker before the last
+                // one; a note that "says" something is not in the talk, and
+                // a talk retold inside a quote is a talk of its own
+                let talks = |p: usize| doc.quotes[p].speaker.filter(|&s| doc.quotes[p].parent == doc.quotes[q].parent && is_person(&doc.mentions[s]));
+                let last = (0..q).rev().find_map(talks);
+                let before = (0..q).rev().filter_map(talks).find(|&s| last.is_some_and(|l| !same(doc, l, s)));
+                let last_quote = (0..q).rev().find(|&p| talks(p).is_some());
+                let last_addressee = last_quote.and_then(|p| doc.quotes[p].addressees.first().copied());
+                // "You did it nicely, Doctor": the one called by name answers
+                let called = last_quote.and_then(|p| {
+                    doc.quotes[p].addressees.iter().copied().find(|&a| doc.mentions[a].role == Role::Vocative && doc.mentions[a].quote == Some(p))
+                });
                 match (last, before, last_addressee) {
+                    (Some(_), _, _) if called.is_some() => called,
                     (Some(_), Some(b), _) => Some(b),
                     // one speaker so far: the person spoken to answers,
                     // or the same speaker goes on
@@ -300,8 +316,9 @@ fn attribute(doc: &mut Doc) {
             addressees = doc.quotes[q - 1].addressees.clone();
         }
         // the other speakers of the last few quotes are spoken to
-        for p in (0..q).rev().take(4) {
+        for p in (0..q).rev().filter(|&p| doc.quotes[p].parent == doc.quotes[q].parent).take(4) {
             if let Some(s) = doc.quotes[p].speaker
+                && is_person(&doc.mentions[s])
                 && speaker.is_none_or(|sp| !same(doc, sp, s))
                 && !addressees.iter().any(|&x| same(doc, x, s))
             {
@@ -410,7 +427,11 @@ const COPULAS: &[&str] = &[
 ];
 const RAISING: &[&str] = &["seems", "seemed", "seem", "appears", "appeared", "appear", "happens", "happened", "turned", "follows", "matters"];
 const WEATHER: &[&str] = &["raining", "snowing", "cold", "hot", "warm", "dark", "late", "early", "light", "wet", "dry", "windy", "foggy", "chilly"];
-const PLACE_PREPOSITIONS: &[&str] = &["in", "at", "to", "from", "into", "near", "through", "across", "towards", "toward", "within", "beside", "behind", "beyond", "outside", "inside", "around", "round", "along", "past", "onto", "upon"];
+// prepositions that put a thing somewhere; "to" and "from" are left out,
+// because one goes to a person as well as to a town
+const PLACE_PREPOSITIONS: &[&str] = &["in", "at", "into", "near", "through", "across", "within", "beside", "behind", "beyond", "outside", "inside", "around", "round", "along", "past", "onto"];
+// name particles: "Clotilde Lothman von Saxe-Meningen"
+const PARTICLES: &[&str] = &["von", "van", "de", "da", "di", "del", "della", "la", "le", "du", "of", "y"];
 const TITLES: &[&str] = &["mr", "mrs", "ms", "miss", "dr", "sir", "lady", "lord", "prof", "professor", "captain", "colonel", "major", "general", "king", "queen", "prince", "princess"];
 
 // An NP after a comma that could be an address: a bare name ("Watson",
@@ -429,7 +450,9 @@ fn looks_vocative(t: &Node) -> bool {
     if lv.len() == 1 && lexicon::is_person(lv[0].1) {
         return true;
     }
-    lv.len() >= 2 && lv[0].1.eq_ignore_ascii_case("my") && lv[1].1.eq_ignore_ascii_case("dear")
+    lv.len() >= 2
+        && (lv[0].1.eq_ignore_ascii_case("my") || lv[0].1.eq_ignore_ascii_case("old"))
+        && (lv[1].1.eq_ignore_ascii_case("dear") || lexicon::is_person(lv[lv.len() - 1].1))
 }
 
 fn ends_with_pos(t: &Node) -> bool {
@@ -447,13 +470,31 @@ fn subject_child(c: &Node) -> Option<usize> {
     // "Watson, you see": a name set off by a comma before the subject is
     // an address, not the subject
     let comma = |i: usize| i < k.len() && leaf(&k[i]).is_some_and(|(t, _)| t == ",");
-    let address = |i: usize| looks_vocative(&k[i]) && ((i > 0 && comma(i - 1)) || (comma(i + 1) && (nps.len() > 1 || vp.is_none())));
-    let before = nps.iter().copied().find(|&i| !address(i));
+    // "The instant that we heard it, Holmes sprang": a phrase of time in
+    // front is when, and the name after it is the subject
+    let time_np = |i: usize| {
+        let mut lv = Vec::new();
+        leaves(&k[i], &mut lv);
+        lv.iter().find(|(t, _)| matches!(*t, "NN" | "NNS")).is_some_and(|(_, w)| lexicon::class(&w.to_lowercase()) == Some(Class::Time))
+    };
+    let adjunct = |i: usize| time_np(i) && nps.iter().any(|&j| j > i);
+    let address = |i: usize| {
+        looks_vocative(&k[i]) && ((i > 0 && comma(i - 1) && !nps.iter().any(|&j| j < i && adjunct(j))) || (comma(i + 1) && (nps.len() > 1 || vp.is_none())))
+    };
+    let before = nps.iter().copied().find(|&i| !address(i) && !adjunct(i));
     if before.is_some() {
         return before;
     }
-    if label(c) == "SINV" {
-        return vp.and_then(|v| k.iter().skip(v + 1).position(|x| is_np(label(x))).map(|p| p + v + 1));
+    // "said Holmes, springing to his feet": the one who speaks comes
+    // after a bare verb of speaking
+    let bare = |v: usize| {
+        kids(&k[v]).iter().all(|x| leaf(x).is_some_and(|(t, _)| t.starts_with("VB") || t == "RB"))
+            && verb(&k[v]).is_some_and(|w| SPEECH_VERBS.contains(&w.as_str()))
+    };
+    if let Some(v) = vp
+        && (label(c) == "SINV" || bare(v))
+    {
+        return k.iter().skip(v + 1).position(|x| is_np(label(x))).map(|p| p + v + 1);
     }
     None
 }
@@ -560,12 +601,22 @@ fn expletive_vp(vp: &Node) -> bool {
     {
         return true;
     }
-    let complement = k.iter().any(|x| matches!(label(x), "SBAR" | "S"));
+    let complement = k.iter().any(|x| label(x) == "S" || (label(x) == "SBAR" && !adverbial(x)));
     if COPULAS.contains(&v.as_str()) {
         if complement {
             return true;
         }
         for x in k {
+            // "it was close upon four": a number with a word of the clock
+            if matches!(label(x), "ADJP" | "ADVP" | "PP" | "NP") {
+                let mut lv = Vec::new();
+                leaves(x, &mut lv);
+                if lv.iter().any(|(t, _)| *t == "CD")
+                    && lv.iter().any(|(_, w)| matches!(w.to_lowercase().as_str(), "upon" | "past" | "to" | "nearly" | "close" | "half" | "quarter" | "about") || w.contains("o'clock"))
+                {
+                    return true;
+                }
+            }
             match label(x) {
                 "ADJP" => {
                     let mut lv = Vec::new();
@@ -589,12 +640,15 @@ fn expletive_vp(vp: &Node) -> bool {
                     }
                 }
                 "NP" => {
-                    // cleft or a clause inside the predicate, or a time
-                    if kids(x).iter().any(|y| matches!(label(y), "SBAR" | "S")) {
-                        return true;
-                    }
                     let mut lv = Vec::new();
                     leaves(x, &mut lv);
+                    // cleft or a clause inside the predicate, or a time;
+                    // "it was a smart little landau which rattled up" only
+                    // describes what "it" is
+                    let indefinite = lv.first().is_some_and(|(_, w)| matches!(w.to_lowercase().as_str(), "a" | "an"));
+                    if !indefinite && kids(x).iter().any(|y| matches!(label(y), "SBAR" | "S")) {
+                        return true;
+                    }
                     // "a quarter-past seven", "ten o'clock", "the time of
                     // the year": not "a small one"
                     let clock = |(t, w): &(&str, &str)| {
@@ -611,6 +665,14 @@ fn expletive_vp(vp: &Node) -> bool {
     }
     // "it happened that", any verb with only a clause after it
     complement && !k.iter().any(|x| is_np(label(x)))
+}
+
+// "before she shot out", "when he came": a clause that says when or
+// why, not what
+fn adverbial(sbar: &Node) -> bool {
+    kids(sbar).first().and_then(leaf).is_some_and(|(t, w)| {
+        t == "IN" && !matches!(w.to_lowercase().as_str(), "that" | "whether" | "if" | "for")
+    })
 }
 
 // "I take it that", "I thought it as well that": an object "it" followed
@@ -630,14 +692,15 @@ struct Ctx {
     relative_head: Option<usize>,
     relative_span: Option<(usize, usize)>,
     vocative: bool,
+    fronted: bool,
 }
 
 fn extract(t: &Node, sentence: usize, doc: &mut Doc) {
     doc.clauses.push(Clause { sentence, parent: None, subject: None, conditional: false, relative_head: None, relative_span: None, verb: None });
     let root = doc.clauses.len() - 1;
-    let ctx = Ctx { clause: root, role: Role::Other, np_parent: None, conditional: false, relative_head: None, relative_span: None, vocative: false };
+    let ctx = Ctx { clause: root, role: Role::Other, np_parent: None, conditional: false, relative_head: None, relative_span: None, vocative: false, fronted: false };
     // a sentence that is just a name: "Helen!"
-    let vocative = is_np(label(t)) && !kids(t).iter().any(|k| is_clause(label(k)) || label(k) == "VP");
+    let vocative = is_np(label(t)) && looks_vocative(t);
     walk(t, 0, sentence, Ctx { vocative, ..ctx }, doc);
 }
 
@@ -675,7 +738,20 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                 Role::Other
             };
             let before = doc.mentions.len();
-            let c = Ctx { clause, role, np_parent: None, conditional: false, relative_head: None, relative_span: None, vocative: role == Role::Vocative };
+            // "(IN if) (S ...)" without an SBAR around it: the parser drops
+            // the SBAR now and then
+            let conditional = i > 0
+                && leaf(&k[i - 1]).is_some_and(|(_, w)| matches!(w.to_lowercase().as_str(), "if" | "when" | "whether" | "unless" | "whenever"));
+            let c = Ctx {
+                clause,
+                role,
+                np_parent: None,
+                conditional,
+                relative_head: None,
+                relative_span: None,
+                vocative: role == Role::Vocative,
+                fronted: label(x) == "PP",
+            };
             if label(x) == "VP" && existential {
                 walk_vp(x, pos, sentence, c, true, doc);
             } else {
@@ -705,8 +781,10 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
             let mut pos = start;
             for x in k {
                 let before = doc.mentions.len();
-                walk(x, pos, sentence, Ctx { role: Role::Oblique, np_parent: ctx.np_parent, ..ctx_same(&ctx) }, doc);
-                // "in Evanston", "to Leatherhead", "Roylott of Stoke Moran": a
+                // "as a lover": what something is taken for, not a thing
+                let role = if prep == "as" { Role::Predicate } else { Role::Oblique };
+                walk(x, pos, sentence, Ctx { role, np_parent: ctx.np_parent, ..ctx_same(&ctx) }, doc);
+                // "in Evanston", "Roylott of Stoke Moran": a
                 // name with no title and no known gender after a preposition
                 // of place, or after "of" behind another name, is a place
                 let of_name = prep == "of" && ctx.np_parent.is_some_and(|n| doc.mentions[n].kind == Kind::Name);
@@ -726,6 +804,7 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                 .and_then(leaf)
                 .is_some_and(|(_, w)| matches!(w.to_lowercase().as_str(), "if" | "when" | "whether" | "unless" | "whenever"));
             let mut pos = start;
+            let mut after_comma = false;
             for x in k {
                 let c = Ctx {
                     role: Role::Other,
@@ -733,19 +812,24 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                     conditional: conditional || ctx.conditional,
                     relative_head: if wh { ctx.relative_head } else { None },
                     relative_span: if wh { ctx.relative_span } else { None },
+                    vocative: after_comma && is_np(label(x)) && looks_vocative(x),
                     ..ctx_same(&ctx)
                 };
                 walk(x, pos, sentence, c, doc);
+                after_comma = leaf(x).is_some_and(|(t, _)| t == ",");
                 pos += width(x);
             }
         }
         _ if is_np(l) => walk_np(t, start, sentence, ctx, doc),
         _ => {
             let mut pos = start;
+            let mut after_comma = false;
             for x in k {
-                let c = Ctx { role: Role::Other, np_parent: None, relative_head: None, relative_span: None, ..ctx_same(&ctx) };
+                let vocative = after_comma && is_np(label(x)) && looks_vocative(x);
+                let c = Ctx { role: Role::Other, np_parent: None, relative_head: None, relative_span: None, vocative, ..ctx_same(&ctx) };
                 stray_pronoun(x, pos, sentence, &c, doc);
                 walk(x, pos, sentence, c, doc);
+                after_comma = leaf(x).is_some_and(|(t, _)| t == ",");
                 pos += width(x);
             }
         }
@@ -772,6 +856,7 @@ fn ctx_same(c: &Ctx) -> Ctx {
         relative_head: c.relative_head,
         relative_span: c.relative_span,
         vocative: c.vocative,
+        fronted: c.fronted,
     }
 }
 
@@ -796,7 +881,7 @@ fn walk_vp(t: &Node, start: usize, sentence: usize, ctx: Ctx, existential: bool,
             Role::Other
         };
         let before = doc.mentions.len();
-        let c = Ctx { role, np_parent: None, relative_head: None, relative_span: None, vocative: role == Role::Vocative, ..ctx_same(&ctx) };
+        let c = Ctx { role, np_parent: None, relative_head: None, relative_span: None, vocative: role == Role::Vocative, fronted: false, ..ctx_same(&ctx) };
         stray_pronoun(x, pos, sentence, &c, doc);
         if label(x) == "VP" {
             walk_vp(x, pos, sentence, c, existential && !seen_np, doc);
@@ -828,7 +913,7 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
     let base = !k.iter().any(|x| is_np(label(x)) && !ends_with_pos(x));
     let mut own: Option<usize> = None;
     if base && let Some(m) = base_np(t, start, sentence, &ctx, doc) {
-        doc.mentions.push(m);
+        doc.mentions.push(Mention { fronted: ctx.fronted, ..m });
         own = Some(doc.mentions.len() - 1);
     }
     // a flat coordination: "John and Mary" are mentions of their own
@@ -841,8 +926,13 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
     // what stood between the first phrase and this one: nothing or a comma
     // for an apposition, anything else breaks it
     let mut adjacent = true;
+    let mut after_comma = false;
     for x in k {
         let before = doc.mentions.len();
+        // only in a sentence with no clause: "Dr. Roylott, my stepfather"
+        // inside a clause is an apposition
+        let address = after_comma && is_np(label(x)) && looks_vocative(x) && doc.clauses[ctx.clause].parent.is_none();
+        after_comma = leaf(x).is_some_and(|(t, _)| t == ",");
         if !is_np(label(x)) && !leaf(x).is_some_and(|(t, _)| t == ",") {
             adjacent = false;
         }
@@ -872,7 +962,8 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                     relative_span: if l == "SBAR" && last_np.is_some() { Some((start, pos)) } else { None },
                     conditional: ctx.conditional,
                     clause: ctx.clause,
-                    vocative: ctx.vocative && is_np(l),
+                    vocative: (ctx.vocative || address) && is_np(l),
+                    fronted: ctx.fronted,
                 };
                 walk(x, pos, sentence, c, doc);
                 if is_np(l) && !ends_with_pos(x) && doc.mentions.len() > before && !coordination {
@@ -919,7 +1010,7 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                 class,
                 reflexive: false,
                 possessive: false,
-                role: ctx.role,
+                role: if ctx.vocative { Role::Vocative } else { ctx.role },
                 clause: ctx.clause,
                 np_parent: ctx.np_parent,
                 conjunct: false,
@@ -929,6 +1020,7 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                 clausal: false,
                 quote: None,
                 speaker: false,
+                fronted: false,
                 apposed_to: None,
                 entity: None,
                 antecedent: None,
@@ -975,8 +1067,24 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
         .any(|(i, (t, w))| *t == "CC" && matches!(w.to_lowercase().as_str(), "and" | "both") && core[..i].iter().any(|(t, _)| t.starts_with("NN")));
     let negative = core.first().is_some_and(|(_, w)| matches!(w.to_lowercase().as_str(), "no" | "none" | "neither" | "nobody" | "nothing"));
     // a name: the run of NNP at the end, with its title
-    let names: Vec<&(&str, &str)> = core.iter().filter(|(t, _)| t.starts_with("NNP")).collect();
-    if !names.is_empty() && core.iter().all(|(t, _)| t.starts_with("NNP") || matches!(*t, "DT" | "CC" | "JJ" | "CD" | "POS")) {
+    let has_name = core.iter().any(|(t, _)| t.starts_with("NNP"));
+    let names: Vec<&(&str, &str)> =
+        core.iter().filter(|(t, w)| t.starts_with("NNP") || (has_name && (*t == "HYPH" || PARTICLES.contains(&w.to_lowercase().as_str())))).collect();
+    // "Wedlock suits you", "Thursday": a capitalised common noun at the
+    // start of a sentence is not a name
+    let common = names.len() == 1
+        && core.len() == 1
+        && !names[0].1.contains('.')
+        && mentions::gender_of_name(names[0].1).is_none()
+        && match lexicon::class(&names[0].1.to_lowercase()) {
+            Some(Class::Time) => true,
+            Some(Class::Person) | Some(Class::Location) | None => false,
+            _ => start <= 1,
+        };
+    if !names.is_empty()
+        && !common
+        && core.iter().all(|(t, w)| t.starts_with("NNP") || PARTICLES.contains(&w.to_lowercase().as_str()) || matches!(*t, "DT" | "CC" | "JJ" | "CD" | "POS" | "HYPH"))
+    {
         let name_text = names.iter().map(|(_, w)| *w).collect::<Vec<_>>().join(" ");
         let first = names[0].1.trim_matches('.').to_lowercase();
         let titled = TITLES.contains(&first.as_str());
@@ -984,9 +1092,11 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
             mentions::Gender::Male => Gender::Male,
             mentions::Gender::Female => Gender::Female,
         });
+        let last = names.last().map(|(_, w)| w.to_lowercase()).unwrap_or_default();
+        let the = core[0].0 == "DT" && core[0].1.eq_ignore_ascii_case("the");
         let class = if titled || gender.is_some() {
             Some(Class::Person)
-        } else if names.len() == 1 && lexicon::class(&name_text.to_lowercase()) == Some(Class::Location) {
+        } else if (names.len() == 1 && lexicon::class(&name_text.to_lowercase()) == Some(Class::Location)) || (the && !lexicon::is_person(&last)) {
             Some(Class::Location)
         } else {
             None
@@ -1006,7 +1116,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
             class,
             reflexive: false,
             possessive: false,
-            role: ctx.role,
+            role: if ctx.vocative { Role::Vocative } else { ctx.role },
             clause: ctx.clause,
             np_parent: ctx.np_parent,
             conjunct: false,
@@ -1016,6 +1126,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
             clausal: false,
             quote: None,
             speaker: false,
+            fronted: false,
             apposed_to: None,
             entity: None,
             antecedent: None,
@@ -1032,7 +1143,20 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
     let head = hw.to_lowercase();
     let number = if coordinated || ht.ends_with('S') { Number::Plural } else { Number::Singular };
     let det = core.first().map(|(_, w)| w.to_lowercase()).unwrap_or_default();
-    let indefinite = matches!(det.as_str(), "a" | "an" | "some" | "any" | "another" | "every" | "each") || !matches!(core[0].0, "DT" | "PRP$" | "POS") && core.len() == 1;
+    let exclamative = det == "what" && core.get(1).is_some_and(|(_, w)| matches!(w.to_lowercase().as_str(), "a" | "an"));
+    let indefinite =
+        exclamative || matches!(det.as_str(), "a" | "an" | "some" | "any" | "another" | "every" | "each") || !matches!(core[0].0, "DT" | "PRP$" | "POS") && core.len() == 1;
+    let honorific = core.len() == 2 && matches!(det.as_str(), "your" | "his" | "her") && HONORIFICS.contains(&head.as_str());
+    let (person, gender, class) = if honorific {
+        let g = match det.as_str() {
+            "his" => Some(Gender::Male),
+            "her" => Some(Gender::Female),
+            _ => None,
+        };
+        (if det == "your" { 2 } else { 3 }, g, Some(Class::Person))
+    } else {
+        (3, lexicon::gender(&head), lexicon::class(&head))
+    };
     Some(Mention {
         sentence,
         start,
@@ -1040,13 +1164,13 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
         text,
         kind: Kind::Nominal,
         number,
-        person: 3,
-        gender: lexicon::gender(&head),
-        class: lexicon::class(&head),
+        person,
+        gender,
+        class,
         head,
         reflexive: false,
         possessive: false,
-        role: ctx.role,
+        role: if ctx.vocative { Role::Vocative } else if exclamative { Role::Predicate } else { ctx.role },
         clause: ctx.clause,
         np_parent: ctx.np_parent,
         conjunct: false,
@@ -1056,6 +1180,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
         clausal: false,
         quote: None,
         speaker: false,
+        fronted: false,
         apposed_to: None,
         entity: None,
         antecedent: None,
@@ -1083,7 +1208,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
             gender,
             reflexive: false,
             possessive: false,
-            role: ctx.role,
+            role: if ctx.vocative { Role::Vocative } else { ctx.role },
             clause: ctx.clause,
             np_parent: ctx.np_parent,
             conjunct: false,
@@ -1093,6 +1218,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
             clausal: false,
             quote: None,
             speaker: false,
+            fronted: false,
             apposed_to: None,
             entity: None,
             antecedent: None,
@@ -1127,7 +1253,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
         class: None,
         reflexive: w.ends_with("self") || w.ends_with("selves"),
         possessive: tag == "PRP$" || matches!(w.as_str(), "his" | "hers" | "mine" | "yours" | "ours" | "theirs"),
-        role: ctx.role,
+        role: if ctx.vocative { Role::Vocative } else { ctx.role },
         clause: ctx.clause,
         np_parent: ctx.np_parent,
         conjunct: false,
@@ -1137,6 +1263,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
         clausal: false,
         quote: None,
         speaker: false,
+        fronted: false,
         apposed_to: None,
         entity: None,
         antecedent: None,
@@ -1264,6 +1391,9 @@ fn possessor_of(m: &Mention) -> Option<String> {
 
 const CREATURE: &[&str] = &["creature", "animal", "beast", "brute"];
 
+// "your Majesty", "his Lordship": the person spoken to or of
+const HONORIFICS: &[&str] = &["majesty", "highness", "lordship", "ladyship", "grace", "honour", "honor", "excellency", "worship", "eminence"];
+
 const GENERIC_PERSON: &[&str] = &["woman", "lady", "girl", "man", "gentleman", "boy", "lad", "fellow", "chap", "guy", "lass", "maiden"];
 
 fn title_noun(m: &Mention) -> Option<&'static str> {
@@ -1311,6 +1441,7 @@ fn link(doc: &mut Doc, i: usize) {
         && let Some(e) = doc.mentions[sj].entity
         && !doc.mentions[sj].expletive
         && doc.mentions[sj].person != 2
+        && (m.gender.is_none() || entity_gender(doc, e).is_none_or(|g| g == m.gender.unwrap()))
     {
         found = Some(e);
     }
@@ -1361,6 +1492,10 @@ fn agrees(doc: &Doc, p: &Mention, c: &Mention) -> bool {
     if c.kind == Kind::Pronoun && c.number == Number::Plural {
         return false;
     }
+    // "your Majesty" is spoken to, like "you"
+    if c.person == 2 {
+        return false;
+    }
     if neuter {
         if c.kind == Kind::Pronoun {
             return c.gender.is_none() && c.person == 3;
@@ -1383,6 +1518,25 @@ fn agrees(doc: &Doc, p: &Mention, c: &Mention) -> bool {
         Kind::Name => !place,
         Kind::Nominal => person || cg.is_some(),
     }
+}
+
+// An entity whose every name or description is an indefinite inside a
+// conditional clause.
+fn hypothetical(doc: &Doc, e: usize) -> bool {
+    let ms: Vec<&Mention> = doc.entities[e].mentions.iter().map(|&m| &doc.mentions[m]).filter(|m| m.kind != Kind::Pronoun).collect();
+    !ms.is_empty() && ms.iter().all(|m| m.indefinite && doc.clauses[m.clause].conditional)
+}
+
+// Is `clause` the clause `ancestor` or one inside it.
+fn inside_clause(doc: &Doc, clause: usize, ancestor: usize) -> bool {
+    let mut cur = Some(clause);
+    while let Some(c) = cur {
+        if c == ancestor {
+            return true;
+        }
+        cur = doc.clauses[c].parent;
+    }
+    false
 }
 
 const LEARN_MARGIN: f32 = 0.5;
@@ -1412,7 +1566,14 @@ fn score(doc: &Doc, pi: usize, ci: usize) -> f32 {
         2 => 0.5,
         _ => (0.5 - 0.3 * (d - 2) as f32).max(-3.0),
     };
-    if c.indefinite && doc.clauses[c.clause].conditional {
+    // "if a gentleman walks in ... he": somebody supposed exists only
+    // inside the supposition, also for the pronouns that followed him there
+    if let Some(e) = c.entity
+        && hypothetical(doc, e)
+        && !inside_clause(doc, p.clause, doc.mentions[doc.entities[e].mentions[0]].clause)
+    {
+        s -= 1.5;
+    } else if c.indefinite && doc.clauses[c.clause].conditional {
         s -= 1.5;
     }
     if c.kind == Kind::Pronoun {
@@ -1443,9 +1604,25 @@ fn score(doc: &Doc, pi: usize, ci: usize) -> f32 {
         let animal = c.entity.is_some_and(|e| doc.entities[e].mentions.iter().any(|&j| doc.mentions[j].class == Some(Class::Animal)));
         if animal {
             s += if p.role == Role::Subject { 0.6 } else { 0.4 };
+        } else if p.number == Number::Plural && p.role == Role::Subject && (is_person(c) || c.class == Some(Class::Person) || c.class == Some(Class::Group)) {
+            // "they went": people do things, cigars and clouds do not
+            s += 0.6;
         } else if c.class == Some(Class::Abstract) && p.role == Role::Subject {
             s -= 0.3;
         }
+    }
+    // "A man entered": somebody just introduced is who the next sentences
+    // are about
+    if c.indefinite
+        && c.role == Role::Subject
+        && c.kind == Kind::Nominal
+        && is_person(c)
+        && d <= 6
+        && c.quote.is_none()
+        && !doc.clauses[c.clause].conditional
+        && !matches!(c.head.as_str(), "someone" | "somebody" | "anyone" | "anybody" | "one" | "everyone" | "everybody")
+    {
+        s += 0.8;
     }
     // who has just spoken is who the narrative goes on about, above all
     // when the pronoun is the subject of another verb of speaking ("as he
@@ -1554,6 +1731,11 @@ pub fn resolve(doc: &mut Doc) {
                 }
                 // "his hat" may be the subject's, but it is never the hat's
                 if Some(j) == p.np_parent || (!p.possessive && (Some(j) == own_subject || Some(j) == rel_head)) {
+                    continue;
+                }
+                // "To Holmes she is always the woman": a phrase fronted in
+                // the pronoun's own clause is not what it refers to
+                if !p.possessive && c.fronted && c.clause == p.clause && c.kind != Kind::Pronoun {
                     continue;
                 }
                 // "a saucer of milk which stood on the top of it": nothing in
@@ -1738,8 +1920,9 @@ mod tests {
         ]);
         let its: Vec<&Mention> = d.mentions.iter().filter(|m| m.kind == Kind::Pronoun && m.head == "it").collect();
         assert_eq!(its.len(), 4);
-        assert!(its[0].expletive && its[2].expletive && its[3].expletive);
-        assert!(!its[1].expletive);
+        assert!(its[0].expletive && its[2].expletive);
+        // "a sight which met our eyes" describes what "it" was
+        assert!(!its[1].expletive && !its[3].expletive);
     }
 
     #[test]
