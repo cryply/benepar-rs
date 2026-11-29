@@ -12,6 +12,7 @@ pub mod chart;
 pub mod compounds;
 pub mod entities;
 pub mod gap;
+pub mod lexicon;
 pub mod mentions;
 pub mod model;
 pub mod pronominalize;

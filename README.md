@@ -66,7 +66,13 @@ He [Bob] read it [the report] and told her [Alice] that it [the report] was too 
 ```
 
 The full specification of the resolver, with what the current code
-leaves out, is in [docs/pronouns.md](docs/pronouns.md). In short, the
+leaves out, is in [docs/pronouns.md](docs/pronouns.md), and a
+classification of its errors on a story, with what each group needs, in
+[docs/errors.md](docs/errors.md). The resolver is being rewritten by
+that analysis; the first piece is `lexicon`, which says of a common noun
+whether it names a person, an animal, a time, a place, a group or
+something abstract (from WordNet 3.0, see NOTICE) and its gender (a short
+list). In short, the current
 rules: number agreement; names for he/she, descriptions for it;
 gender from a small list of common first names, from the noun of a
 description ("the widow", "my stepfather"), plus whatever earlier
