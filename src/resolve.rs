@@ -109,6 +109,9 @@ pub struct Mention {
     pub negative: bool,
     // "it" that stands for nothing: dummy subject, weather, time, cleft
     pub expletive: bool,
+    // "it" that stands for what was said, not for a thing: "it is for the
+    // best", "it must be so", "think of it all"
+    pub clausal: bool,
     // the innermost quote the mention is inside
     pub quote: Option<usize>,
     // the subject of a verb of speaking
@@ -480,6 +483,70 @@ fn expletive_subject(c: &Node) -> bool {
     expletive_vp(vp)
 }
 
+// Predicates that are said of a state of affairs, not of a thing.
+const CLAUSAL_ADJ: &[&str] = &[
+    "true", "false", "so", "possible", "impossible", "likely", "unlikely", "probable", "certain", "clear", "evident", "obvious",
+    "strange", "odd", "curious", "enough", "over", "done", "right", "wrong", "best", "worst", "natural", "necessary", "useless",
+    "well", "better", "worse", "plain", "all",
+];
+const CLAUSAL_NOUN: &[&str] = &["pity", "shame", "wonder", "matter", "fact", "truth", "question", "best", "worst", "same", "all"];
+// Verbs whose "of it", "about it", "upon it" is about what was said.
+const CLAUSAL_VERB: &[&str] = &[
+    "think", "thought", "thinks", "know", "knew", "knows", "speak", "spoke", "talk", "talked", "hear", "heard", "tell", "told",
+    "say", "said", "believe", "believed", "doubt", "doubted", "depend", "depended", "depends", "sure", "certain", "read",
+    "remember", "remembered", "forget", "forgot", "mention", "mentioned", "understand", "understood", "see", "saw",
+];
+
+// "it is for the best", "it must be so", "it is true": a copula whose
+// predicate is said of a state of affairs
+fn clausal_subject(c: &Node) -> bool {
+    let k = kids(c);
+    let Some(s) = subject_child(c) else { return false };
+    if !is_it(&k[s]) {
+        return false;
+    }
+    let Some(vp) = k.iter().find(|x| label(x) == "VP") else { return false };
+    clausal_vp(vp)
+}
+
+fn clausal_vp(vp: &Node) -> bool {
+    let k = kids(vp);
+    let v = verb(vp).unwrap_or_default();
+    if let Some(inner) = k.iter().find(|x| label(x) == "VP")
+        && !COPULAS.contains(&v.as_str())
+    {
+        return clausal_vp(inner);
+    }
+    if !COPULAS.contains(&v.as_str()) {
+        return false;
+    }
+    for x in k.iter().skip(1) {
+        let mut lv = Vec::new();
+        leaves(x, &mut lv);
+        let words: Vec<String> = lv.iter().map(|(_, w)| w.to_lowercase()).collect();
+        match label(x) {
+            "ADJP" | "ADVP" => return words.iter().any(|w| CLAUSAL_ADJ.contains(&w.as_str())),
+            "PP" => return words.len() >= 2 && matches!(words[0].as_str(), "for" | "of") && words.iter().any(|w| CLAUSAL_NOUN.contains(&w.as_str()) || CLAUSAL_ADJ.contains(&w.as_str())),
+            "NP" => return words.len() <= 3 && words.iter().any(|w| CLAUSAL_NOUN.contains(&w.as_str())),
+            _ if leaf(x).is_some_and(|(t, _)| t == "RB") => continue,
+            _ => {}
+        }
+    }
+    false
+}
+
+// "think of it", "depend upon it", "what do you think of it all": "it"
+// after a preposition of a verb of thinking or saying
+fn clausal_object(vp: &Node, pp: &Node) -> bool {
+    let v = verb(vp).unwrap_or_default();
+    if !CLAUSAL_VERB.contains(&v.as_str()) {
+        return false;
+    }
+    let mut lv = Vec::new();
+    leaves(pp, &mut lv);
+    lv.len() >= 2 && matches!(lv[0].1.to_lowercase().as_str(), "of" | "about" | "upon" | "on") && lv[1].1.eq_ignore_ascii_case("it")
+}
+
 fn expletive_vp(vp: &Node) -> bool {
     let k = kids(vp);
     let v = verb(vp).unwrap_or_default();
@@ -597,6 +664,7 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
         let subj = subject_child(t);
         let existential = subj.is_some_and(|s| is_there(&k[s]));
         let dummy = expletive_subject(t);
+        let clausal = !dummy && clausal_subject(t);
         let mut pos = start;
         for (i, x) in k.iter().enumerate() {
             let role = if Some(i) == subj && !existential {
@@ -620,6 +688,9 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                     m.speaker = speech;
                     if dummy && m.kind == Kind::Pronoun {
                         m.expletive = true;
+                    }
+                    if clausal && m.kind == Kind::Pronoun {
+                        m.clausal = true;
                     }
                 }
             }
@@ -741,6 +812,13 @@ fn walk_vp(t: &Node, start: usize, sentence: usize, ctx: Ctx, existential: bool,
                 doc.mentions[before].expletive = true;
             }
         }
+        if label(x) == "PP" && doc.mentions.len() > before && clausal_object(t, x) {
+            for m in &mut doc.mentions[before..] {
+                if m.kind == Kind::Pronoun && m.head == "it" {
+                    m.clausal = true;
+                }
+            }
+        }
         pos += width(x);
     }
 }
@@ -848,6 +926,7 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                 indefinite: false,
                 negative: false,
                 expletive: false,
+                clausal: false,
                 quote: None,
                 speaker: false,
                 apposed_to: None,
@@ -934,6 +1013,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
             indefinite,
             negative,
             expletive: false,
+            clausal: false,
             quote: None,
             speaker: false,
             apposed_to: None,
@@ -973,6 +1053,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
         indefinite,
         negative,
         expletive: false,
+        clausal: false,
         quote: None,
         speaker: false,
         apposed_to: None,
@@ -1009,6 +1090,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
             indefinite: false,
             negative: false,
             expletive: false,
+            clausal: false,
             quote: None,
             speaker: false,
             apposed_to: None,
@@ -1052,6 +1134,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
         indefinite: false,
         negative: false,
         expletive: false,
+        clausal: false,
         quote: None,
         speaker: false,
         apposed_to: None,
@@ -1493,6 +1576,10 @@ pub fn resolve(doc: &mut Doc) {
             }
         }
         cands.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        // "it is for the best": what was said, not a thing
+        if p.clausal {
+            cands.clear();
+        }
         // one candidate per entity: its best mention
         let mut seen: Vec<usize> = Vec::new();
         cands.retain(|&(j, _)| match doc.mentions[j].entity {
@@ -1725,6 +1812,20 @@ mod tests {
         let friend = d.mentions.iter().position(|m| m.text == "my friend").unwrap();
         let holmes = d.mentions.iter().position(|m| m.text == "Sherlock Holmes").unwrap();
         assert_eq!(d.mentions[friend].entity, d.mentions[holmes].entity);
+    }
+
+    #[test]
+    fn it_can_stand_for_what_was_said() {
+        // He took the lamp. It is for the best. It was a homely room.
+        let d = doc(&[
+            "(S (NP (PRP He)) (VP (VBD took) (NP (DT the) (NN lamp))) (. .))",
+            "(S (NP (PRP It)) (VP (VBZ is) (PP (IN for) (NP (DT the) (JJS best)))) (. .))",
+            "(S (NP (PRP It)) (VP (VBD was) (NP (DT a) (JJ homely) (NN room))) (. .))",
+            "(S (NP (PRP I)) (VP (VBD thought) (PP (IN of) (NP (PRP it)))) (. .))",
+        ]);
+        assert_eq!(answer(&d, 1, "It"), "");
+        assert_eq!(answer(&d, 2, "It"), "the lamp");
+        assert_eq!(answer(&d, 3, "it"), "");
     }
 
     #[test]

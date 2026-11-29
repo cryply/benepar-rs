@@ -69,6 +69,7 @@ fn main() -> Result<()> {
             (m.conjunct, "conjunct"),
             (m.negative, "negative"),
             (m.expletive, "expletive"),
+            (m.clausal, "clausal"),
             (m.indefinite, "indefinite"),
             (m.reflexive, "reflexive"),
             (m.possessive, "possessive"),
