@@ -506,7 +506,18 @@ fn expletive_vp(vp: &Node) -> bool {
                     if lv.iter().any(|(_, w)| WEATHER.contains(&w.to_lowercase().as_str())) {
                         return true;
                     }
-                    if kids(x).iter().any(|y| matches!(label(y), "SBAR" | "S" | "PP")) {
+                    // "it is kind of you", "it is possible that": not "it
+                    // was full of papers"
+                    if kids(x).iter().any(|y| matches!(label(y), "SBAR" | "S")) {
+                        return true;
+                    }
+                    if kids(x).iter().any(|y| {
+                        label(y) == "PP" && {
+                            let mut pl = Vec::new();
+                            leaves(y, &mut pl);
+                            pl.len() == 2 && pl[0].1.eq_ignore_ascii_case("of") && pl[1].0 == "PRP"
+                        }
+                    }) {
                         return true;
                     }
                 }
@@ -517,7 +528,12 @@ fn expletive_vp(vp: &Node) -> bool {
                     }
                     let mut lv = Vec::new();
                     leaves(x, &mut lv);
-                    if lv.iter().any(|(t, w)| *t == "CD" || w.contains("o'clock") || lexicon::class(w) == Some(Class::Time)) {
+                    // "a quarter-past seven", "ten o'clock", "the time of
+                    // the year": not "a small one"
+                    let clock = |(t, w): &(&str, &str)| {
+                        *t == "CD" || *t == "DT" || w.contains("o'clock") || matches!(w.to_lowercase().as_str(), "half" | "quarter" | "past" | "to" | "-")
+                    };
+                    if lv.iter().all(clock) || lv.iter().any(|(_, w)| w.contains("o'clock") || lexicon::class(w) == Some(Class::Time)) {
                         return true;
                     }
                 }
@@ -744,8 +760,14 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
     let mut last_np: Option<usize> = own;
     let np_children = k.iter().filter(|x| is_np(label(x)) && !ends_with_pos(x)).count();
     let mut first_np: Option<usize> = None;
+    // what stood between the first phrase and this one: nothing or a comma
+    // for an apposition, anything else breaks it
+    let mut adjacent = true;
     for x in k {
         let before = doc.mentions.len();
+        if !is_np(label(x)) && !leaf(x).is_some_and(|(t, _)| t == ",") {
+            adjacent = false;
+        }
         match x {
             Node::Leaf(tag, word) if coordination && (tag == "PRP" || tag.starts_with("NNP")) => {
                 let m = word_mention(word, tag, pos, sentence, &ctx, doc);
@@ -781,7 +803,7 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                     if doc.mentions[before].start == pos {
                         match first_np {
                             None => first_np = Some(before),
-                            Some(f) if np_children >= 2 && doc.mentions[before].kind != Kind::Pronoun => doc.mentions[before].apposed_to = Some(f),
+                            Some(f) if np_children >= 2 && adjacent && doc.mentions[before].kind != Kind::Pronoun => doc.mentions[before].apposed_to = Some(f),
                             _ => {}
                         }
                     }
@@ -792,6 +814,48 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
             }
         }
         pos += width(x);
+    }
+    // "Holmes and I", "a bed, a shelf and a chair": the group is a mention
+    // too, for "they" and "them"
+    if coordination && own.is_none() {
+        let mut lv = Vec::new();
+        leaves(t, &mut lv);
+        while matches!(lv.last(), Some((tag, _)) if matches!(*tag, "," | "." | ":")) {
+            lv.pop();
+        }
+        let conjuncts: Vec<&Mention> = doc.mentions.iter().filter(|m| m.sentence == sentence && m.conjunct && m.start >= start && m.end <= start + lv.len()).collect();
+        if conjuncts.len() >= 2 {
+            let person = conjuncts.iter().map(|m| m.person).min().unwrap_or(3);
+            let class = if conjuncts.iter().all(|m| is_person(m)) { Some(Class::Person) } else { Some(Class::Group) };
+            let text = lv.iter().map(|(_, w)| *w).collect::<Vec<_>>().join(" ");
+            doc.mentions.push(Mention {
+                sentence,
+                start,
+                end: start + lv.len(),
+                head: conjuncts.last().unwrap().head.clone(),
+                text,
+                kind: Kind::Nominal,
+                number: Number::Plural,
+                person,
+                gender: None,
+                class,
+                reflexive: false,
+                possessive: false,
+                role: ctx.role,
+                clause: ctx.clause,
+                np_parent: ctx.np_parent,
+                conjunct: false,
+                indefinite: false,
+                negative: false,
+                expletive: false,
+                quote: None,
+                speaker: false,
+                apposed_to: None,
+                entity: None,
+                antecedent: None,
+                candidates: Vec::new(),
+            });
+        }
     }
 }
 
@@ -1115,6 +1179,8 @@ fn possessor_of(m: &Mention) -> Option<String> {
     matches!(first, "my" | "your" | "his" | "her" | "its" | "our" | "their").then(|| first.to_string())
 }
 
+const CREATURE: &[&str] = &["creature", "animal", "beast", "brute"];
+
 const GENERIC_PERSON: &[&str] = &["woman", "lady", "girl", "man", "gentleman", "boy", "lad", "fellow", "chap", "guy", "lass", "maiden"];
 
 fn title_noun(m: &Mention) -> Option<&'static str> {
@@ -1164,6 +1230,10 @@ fn link(doc: &mut Doc, i: usize) {
         && doc.mentions[sj].person != 2
     {
         found = Some(e);
+    }
+    // "the creature", "the reptile": the last animal
+    if found.is_none() && definite && m.number == Number::Singular && (m.class == Some(Class::Animal) || CREATURE.contains(&head.as_str())) {
+        found = order.iter().copied().find(|&e| doc.entities[e].mentions.iter().any(|&j| doc.mentions[j].class == Some(Class::Animal)));
     }
     // "the woman": the last person described (not only named) as female;
     // only for a noun that says nothing but the gender, not for "the
@@ -1284,12 +1354,14 @@ fn score(doc: &Doc, pi: usize, ci: usize) -> f32 {
     {
         s -= 0.5;
     }
-    // "it" doing something is more likely an animal than an idea
-    if p.gender.is_none() && p.role == Role::Subject && doc.clauses[p.clause].verb.as_deref().is_some_and(|v| !COPULAS.contains(&v)) {
-        match c.class {
-            Some(Class::Animal) => s += 0.6,
-            Some(Class::Abstract) => s -= 0.3,
-            _ => {}
+    // "it" doing or undergoing something is more likely an animal than an
+    // idea
+    if p.gender.is_none() && doc.clauses[p.clause].verb.as_deref().is_some_and(|v| !COPULAS.contains(&v)) {
+        let animal = c.entity.is_some_and(|e| doc.entities[e].mentions.iter().any(|&j| doc.mentions[j].class == Some(Class::Animal)));
+        if animal {
+            s += if p.role == Role::Subject { 0.6 } else { 0.4 };
+        } else if c.class == Some(Class::Abstract) && p.role == Role::Subject {
+            s -= 0.3;
         }
     }
     // who has just spoken is who the narrative goes on about, above all

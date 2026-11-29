@@ -347,9 +347,11 @@ and chains (5.2) use only clear resolutions.
   rules; used to make sure nothing silly happens.
 - Story gold: every third person pronoun of "The Speckled Band" (497)
   with its antecedent, drafted by a chat model and scored by
-  examples/pronoun_gold.rs with alias groups for the characters. Current:
-  61.0% overall; his 83, he 80, she 61, her 50, it 38. The draft is not
-  yet checked by hand.
+  examples/pronoun_gold.rs with alias groups for the characters. First
+  resolver (mentions.rs): 61.0% overall; his 83, he 80, she 61, her 50,
+  it 38. Second resolver (resolve.rs, `--new`): 85.3% overall; he 93,
+  his 93, her 92, she 91, it 73. The draft was corrected by hand where
+  the misses showed it wrong (docs/errors.md, group 8).
 
 ## 10. What the code does not do yet
 
