@@ -104,7 +104,9 @@ struct Doc {
 fn parse(model_dir: &PathBuf, text_path: &PathBuf, threads: usize, new: bool) -> Result<Doc> {
     let data = std::fs::read_to_string(text_path)?;
     let mut sents = Vec::new();
+    let mut paragraphs = Vec::new();
     for p in data.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        paragraphs.push(sents.len());
         sents.extend(text::sentences(p));
     }
     let mut parser = model::Parser::load(model_dir).context("loading model")?;
@@ -117,7 +119,7 @@ fn parse(model_dir: &PathBuf, text_path: &PathBuf, threads: usize, new: bool) ->
         }
     }
     let all = if new {
-        resolve::to_mentions(&resolve::analyze(&trees))
+        resolve::to_mentions(&resolve::analyze(&trees, &paragraphs))
     } else {
         let mut all = Vec::new();
         for (i, t) in trees.iter().enumerate() {
