@@ -58,8 +58,10 @@ pub struct Clause {
     pub subject: Option<usize>,
     // under "if", "when", "whether", "unless": what is said is not asserted
     pub conditional: bool,
-    // a relative clause: the mention it modifies
+    // a relative clause: the mention it modifies, and the words of the
+    // whole phrase that mention heads
     pub relative_head: Option<usize>,
+    pub relative_span: Option<(usize, usize)>,
     pub verb: Option<String>,
 }
 
@@ -504,10 +506,12 @@ fn expletive_vp(vp: &Node) -> bool {
 }
 
 // "I take it that", "I thought it as well that": an object "it" followed
-// by a clause in the same VP
+// by a that-clause in the same VP ("trained it to return" is not one)
 fn expletive_object(vp: &Node, at: usize) -> bool {
     let k = kids(vp);
-    k.iter().skip(at + 1).any(|x| matches!(label(x), "SBAR" | "S"))
+    k.iter().skip(at + 1).find(|x| !matches!(label(x), "ADVP" | "ADJP" | "")).is_some_and(|x| {
+        label(x) == "SBAR" && kids(x).first().and_then(leaf).is_some_and(|(_, w)| matches!(w.to_lowercase().as_str(), "that" | "as" | "whether" | "if"))
+    })
 }
 
 struct Ctx {
@@ -516,13 +520,14 @@ struct Ctx {
     np_parent: Option<usize>,
     conditional: bool,
     relative_head: Option<usize>,
+    relative_span: Option<(usize, usize)>,
     vocative: bool,
 }
 
 fn extract(t: &Node, sentence: usize, doc: &mut Doc) {
-    doc.clauses.push(Clause { sentence, parent: None, subject: None, conditional: false, relative_head: None, verb: None });
+    doc.clauses.push(Clause { sentence, parent: None, subject: None, conditional: false, relative_head: None, relative_span: None, verb: None });
     let root = doc.clauses.len() - 1;
-    let ctx = Ctx { clause: root, role: Role::Other, np_parent: None, conditional: false, relative_head: None, vocative: false };
+    let ctx = Ctx { clause: root, role: Role::Other, np_parent: None, conditional: false, relative_head: None, relative_span: None, vocative: false };
     // a sentence that is just a name: "Helen!"
     let vocative = is_np(label(t)) && !kids(t).iter().any(|k| is_clause(label(k)) || label(k) == "VP");
     walk(t, 0, sentence, Ctx { vocative, ..ctx }, doc);
@@ -544,6 +549,7 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
             subject: None,
             conditional: ctx.conditional,
             relative_head: ctx.relative_head,
+            relative_span: ctx.relative_span,
             verb: verb_word,
         });
         let clause = doc.clauses.len() - 1;
@@ -560,7 +566,7 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                 Role::Other
             };
             let before = doc.mentions.len();
-            let c = Ctx { clause, role, np_parent: None, conditional: false, relative_head: None, vocative: role == Role::Vocative };
+            let c = Ctx { clause, role, np_parent: None, conditional: false, relative_head: None, relative_span: None, vocative: role == Role::Vocative };
             if label(x) == "VP" && existential {
                 walk_vp(x, pos, sentence, c, true, doc);
             } else {
@@ -588,9 +594,11 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
             for x in k {
                 let before = doc.mentions.len();
                 walk(x, pos, sentence, Ctx { role: Role::Oblique, np_parent: ctx.np_parent, ..ctx_same(&ctx) }, doc);
-                // "in Evanston", "to Leatherhead": a name with no title and no
-                // known gender after a preposition of place is a place
-                if is_np(label(x)) && PLACE_PREPOSITIONS.contains(&prep.as_str()) && doc.mentions.len() > before {
+                // "in Evanston", "to Leatherhead", "Roylott of Stoke Moran": a
+                // name with no title and no known gender after a preposition
+                // of place, or after "of" behind another name, is a place
+                let of_name = prep == "of" && ctx.np_parent.is_some_and(|n| doc.mentions[n].kind == Kind::Name);
+                if is_np(label(x)) && (PLACE_PREPOSITIONS.contains(&prep.as_str()) || of_name) && doc.mentions.len() > before {
                     let m = &mut doc.mentions[before];
                     if m.start == pos && m.kind == Kind::Name && m.class.is_none() {
                         m.class = Some(Class::Location);
@@ -612,6 +620,7 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                     np_parent: None,
                     conditional: conditional || ctx.conditional,
                     relative_head: if wh { ctx.relative_head } else { None },
+                    relative_span: if wh { ctx.relative_span } else { None },
                     ..ctx_same(&ctx)
                 };
                 walk(x, pos, sentence, c, doc);
@@ -622,7 +631,7 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
         _ => {
             let mut pos = start;
             for x in k {
-                let c = Ctx { role: Role::Other, np_parent: None, relative_head: None, ..ctx_same(&ctx) };
+                let c = Ctx { role: Role::Other, np_parent: None, relative_head: None, relative_span: None, ..ctx_same(&ctx) };
                 stray_pronoun(x, pos, sentence, &c, doc);
                 walk(x, pos, sentence, c, doc);
                 pos += width(x);
@@ -643,7 +652,15 @@ fn stray_pronoun(x: &Node, pos: usize, sentence: usize, ctx: &Ctx, doc: &mut Doc
 }
 
 fn ctx_same(c: &Ctx) -> Ctx {
-    Ctx { clause: c.clause, role: c.role, np_parent: c.np_parent, conditional: c.conditional, relative_head: c.relative_head, vocative: c.vocative }
+    Ctx {
+        clause: c.clause,
+        role: c.role,
+        np_parent: c.np_parent,
+        conditional: c.conditional,
+        relative_head: c.relative_head,
+        relative_span: c.relative_span,
+        vocative: c.vocative,
+    }
 }
 
 fn walk_vp(t: &Node, start: usize, sentence: usize, ctx: Ctx, existential: bool, doc: &mut Doc) {
@@ -667,7 +684,7 @@ fn walk_vp(t: &Node, start: usize, sentence: usize, ctx: Ctx, existential: bool,
             Role::Other
         };
         let before = doc.mentions.len();
-        let c = Ctx { role, np_parent: None, relative_head: None, vocative: role == Role::Vocative, ..ctx_same(&ctx) };
+        let c = Ctx { role, np_parent: None, relative_head: None, relative_span: None, vocative: role == Role::Vocative, ..ctx_same(&ctx) };
         stray_pronoun(x, pos, sentence, &c, doc);
         if label(x) == "VP" {
             walk_vp(x, pos, sentence, c, existential && !seen_np, doc);
@@ -725,6 +742,7 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                     role,
                     np_parent: if is_np(l) { ctx.np_parent } else { last_np.or(ctx.np_parent) },
                     relative_head: if l == "SBAR" { last_np } else { None },
+                    relative_span: if l == "SBAR" && last_np.is_some() { Some((start, pos)) } else { None },
                     conditional: ctx.conditional,
                     clause: ctx.clause,
                     vocative: ctx.vocative && is_np(l),
@@ -1017,12 +1035,14 @@ fn role_score(r: Role) -> f32 {
     }
 }
 
-fn score(doc: &Doc, p: &Mention, ci: usize) -> f32 {
+fn score(doc: &Doc, pi: usize, ci: usize) -> f32 {
+    let p = &doc.mentions[pi];
     let c = &doc.mentions[ci];
     let mut s = role_score(c.role);
     let d = p.sentence - c.sentence;
     s += match d {
-        0 => 1.5 + if c.clause == p.clause { 0.3 } else { 0.0 },
+        // in the same sentence the nearer candidate wins a tie
+        0 => 2.0 + if c.clause == p.clause { 0.3 } else { 0.0 } - (0.02 * p.start.saturating_sub(c.end) as f32).min(0.5),
         1 => 1.0,
         2 => 0.5,
         _ => (0.5 - 0.3 * (d - 2) as f32).max(-3.0),
@@ -1043,12 +1063,29 @@ fn score(doc: &Doc, p: &Mention, ci: usize) -> f32 {
     if c.speaker {
         s += 0.5;
     }
-    // what somebody else said is a weaker antecedent
+    // what somebody else said earlier is a weaker antecedent; what they
+    // just said is what the answer is about
     if let Some(q) = c.quote
         && c.quote != p.quote
+        && d > 1
         && doc.quotes[q].speaker.is_some_and(|s| p.quote.and_then(|pq| doc.quotes[pq].speaker).is_none_or(|t| !same(doc, s, t)))
     {
         s -= 0.5;
+    }
+    // "it" doing something is more likely an animal than an idea
+    if p.gender.is_none() && p.role == Role::Subject && doc.clauses[p.clause].verb.as_deref().is_some_and(|v| !COPULAS.contains(&v)) {
+        match c.class {
+            Some(Class::Animal) => s += 0.6,
+            Some(Class::Abstract) => s -= 0.3,
+            _ => {}
+        }
+    }
+    // a thing the last sentences already referred to by "it" is in focus
+    // (for people, gender and speech do this work)
+    if p.gender.is_none() {
+        let r = root(doc, ci);
+        let referred = doc.mentions[..pi].iter().filter(|m| m.kind == Kind::Pronoun && m.antecedent == Some(r) && p.sentence - m.sentence <= 3).count();
+        s += 0.4 * referred.min(2) as f32;
     }
     s
 }
@@ -1095,6 +1132,7 @@ pub fn resolve(doc: &mut Doc) {
             }
         } else {
             let rel_head = doc.clauses[p.clause].relative_head;
+            let rel_span = doc.clauses[p.clause].relative_span;
             for j in (0..i).rev() {
                 let c = &doc.mentions[j];
                 if c.conjunct || c.negative || c.expletive || c.role == Role::Vocative {
@@ -1103,7 +1141,13 @@ pub fn resolve(doc: &mut Doc) {
                 if c.kind == Kind::Pronoun && (c.person != 3 || c.antecedent.is_none()) {
                     continue;
                 }
-                if !p.possessive && (Some(j) == own_subject || Some(j) == p.np_parent || Some(j) == rel_head) {
+                // "his hat" may be the subject's, but it is never the hat's
+                if Some(j) == p.np_parent || (!p.possessive && (Some(j) == own_subject || Some(j) == rel_head)) {
+                    continue;
+                }
+                // "a saucer of milk which stood on the top of it": nothing in
+                // the phrase a relative clause modifies is its "it"
+                if !p.possessive && c.sentence == p.sentence && rel_span.is_some_and(|(a, b)| c.start >= a && c.end <= b) {
                     continue;
                 }
                 if !agrees(doc, &p, c) {
@@ -1117,7 +1161,7 @@ pub fn resolve(doc: &mut Doc) {
                 if p.gender.is_some() && (speaker.is_some_and(|s| same(doc, s, j)) || addressees.iter().any(|&a| same(doc, a, j))) {
                     continue;
                 }
-                cands.push((j, score(doc, &p, j)));
+                cands.push((j, score(doc, i, j)));
             }
         }
         cands.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
