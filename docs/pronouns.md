@@ -342,7 +342,9 @@ and chains (5.2) use only clear resolutions.
 - GAP development set (2000 Wikipedia snippets, he/she only, two named
   candidates A and B): the score is F1 over A/B/neither. It measures
   names versus names and says nothing about it, they, descriptions or
-  dialogue. Current: restricted 62.8, free 57.6.
+  dialogue. First resolver: restricted 62.8, free 57.6. Second resolver
+  (`--gap FILE --new`): restricted 59.9, free 55.3, without any tuning
+  on GAP.
 - Winograd schemas (273): commonsense cases, mostly out of reach for
   rules; used to make sure nothing silly happens.
 - Story gold: every third person pronoun of "The Speckled Band" (497)

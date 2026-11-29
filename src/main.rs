@@ -1,4 +1,4 @@
-use benepar_rs::{entities, gap, mentions, model, pronominalize, skeleton, text, treebank};
+use benepar_rs::{entities, gap, mentions, model, pronominalize, resolve, skeleton, text, treebank};
 use anyhow::{Context, Result};
 use clap::Parser as _;
 use std::io::Read;
@@ -39,6 +39,9 @@ struct Args {
     /// Print one JSON object per sentence instead of bracketed trees
     #[arg(long)]
     json: bool,
+    /// With --gap: score the second resolver (resolve.rs)
+    #[arg(long)]
+    new: bool,
     /// Parse this many sentences at once on separate threads
     #[arg(long, default_value_t = 1)]
     threads: usize,
@@ -230,9 +233,11 @@ fn evaluate_gap(parser: &mut model::Parser, file: &std::path::Path, args: &Args)
     let mut failed = 0usize;
     for (ex, range) in examples.iter().zip(ranges) {
         let mut all = Vec::new();
+        let mut trees = Vec::new();
         let mut ok = true;
         for (i, r) in parses[range.clone()].iter().enumerate() {
             match r {
+                Ok(p) if args.new => trees.push(p.trees[0].1.clone()),
                 Ok(p) => all.extend(mentions::mentions(&p.trees[0].1, i)),
                 Err(e) => {
                     eprintln!("{}: {e}", ex.id);
@@ -243,7 +248,11 @@ fn evaluate_gap(parser: &mut model::Parser, file: &std::path::Path, args: &Args)
         if !ok {
             failed += 1;
         }
-        mentions::resolve(&mut all);
+        if args.new {
+            all = resolve::to_mentions(&resolve::analyze(&trees, &[]));
+        } else {
+            mentions::resolve(&mut all);
+        }
         mentions::attach_spans(&mut all, &text::offsets(&ex.text, &sents[range]));
         report.add(ex, &gap::predict(ex, &all));
     }
