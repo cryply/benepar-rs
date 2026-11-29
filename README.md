@@ -75,7 +75,7 @@ something abstract (from WordNet 3.0, see NOTICE) and its gender (a short
 list); `resolve` reads clauses, roles and binding domains off the tree,
 tracks direct speech (who speaks each quote and to whom), gathers names,
 descriptions and resolved pronouns into entities, and resolves from
-those. `examples/pronoun_gold.rs` scores either
+those. `examples/pronoun_gold.rs` and `--gap` score either
 resolver (`--new` for the second one) and `examples/resolve_dump.rs`
 prints what the second one makes of a text. In short, the current
 rules: number agreement; names for he/she, descriptions for it;
