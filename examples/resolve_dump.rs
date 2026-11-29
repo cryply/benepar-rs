@@ -26,7 +26,9 @@ fn main() -> Result<()> {
     let a = Args::parse();
     let data = std::fs::read_to_string(&a.text)?;
     let mut sents = Vec::new();
+    let mut paragraphs = Vec::new();
     for p in data.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        paragraphs.push(sents.len());
         sents.extend(text::sentences(p));
     }
     let mut parser = model::Parser::load(&a.model_dir).context("loading model")?;
@@ -37,7 +39,7 @@ fn main() -> Result<()> {
             trees.push(p.trees[0].1.clone());
         }
     }
-    let doc = resolve::analyze(&trees);
+    let doc = resolve::analyze(&trees, &paragraphs);
     for m in &doc.mentions {
         if a.sentence.is_some_and(|s| s != m.sentence) {
             continue;
