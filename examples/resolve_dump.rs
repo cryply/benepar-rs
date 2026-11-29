@@ -18,6 +18,9 @@ struct Args {
     /// Only this sentence (index) and its candidates
     #[arg(long)]
     sentence: Option<usize>,
+    /// Print the quotes with their speakers instead of the mentions
+    #[arg(long)]
+    quotes: bool,
     #[arg(long, default_value_t = 4)]
     threads: usize,
 }
@@ -40,6 +43,24 @@ fn main() -> Result<()> {
         }
     }
     let doc = resolve::analyze(&trees, &paragraphs);
+    if a.quotes {
+        for (i, q) in doc.quotes.iter().enumerate() {
+            if a.sentence.is_some_and(|s| s < q.start.0 || s > q.end.0) {
+                continue;
+            }
+            let who = |m: usize| doc.mentions[m].text.clone();
+            println!(
+                "q{i} s{}:{}-s{}:{} speaker={:?} addressees={:?}",
+                q.start.0,
+                q.start.1,
+                q.end.0,
+                q.end.1,
+                q.speaker.map(who),
+                q.addressees.iter().map(|&m| who(m)).collect::<Vec<_>>()
+            );
+        }
+        return Ok(());
+    }
     for m in &doc.mentions {
         if a.sentence.is_some_and(|s| s != m.sentence) {
             continue;
@@ -58,7 +79,7 @@ fn main() -> Result<()> {
         .collect::<Vec<_>>()
         .join(",");
         println!(
-            "s{} {}-{} {:?} {:?} {:?} {:?} {:?} clause={} np={:?} {}",
+            "s{} {}-{} {:?} {:?} {:?} {:?} {:?} clause={} np={:?} e={:?} {}",
             m.sentence,
             m.start,
             m.end,
@@ -69,6 +90,7 @@ fn main() -> Result<()> {
             m.gender,
             m.clause,
             m.np_parent.map(|p| doc.mentions[p].text.clone()),
+            m.entity,
             flags
         );
         if m.kind == Kind::Pronoun {

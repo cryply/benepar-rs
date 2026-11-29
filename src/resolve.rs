@@ -19,8 +19,16 @@
 //! Inside a quote, the speaker and the addressees are not what a third
 //! person pronoun refers to.
 //!
+//! Mentions are gathered into entities as the text is read: a name joins
+//! the entity of the same name, a definite description the entity last
+//! described by that noun (or, for "the woman", the last female person),
+//! an apposition or a predicate nominal the entity it is predicated of,
+//! and a resolved pronoun the entity of its antecedent. Gender, personhood
+//! and how much the text has talked about something are then properties
+//! of the entity, not of one mention.
+//!
 //! The noun lexicon (`crate::lexicon`) says what a common noun names.
-//! An entity store and clause antecedents are not here yet.
+//! Clause antecedents are not here yet.
 
 use crate::lexicon::{self, Class, Gender};
 use crate::mentions;
@@ -105,6 +113,10 @@ pub struct Mention {
     pub quote: Option<usize>,
     // the subject of a verb of speaking
     pub speaker: bool,
+    // "my friend Sherlock Holmes", "his son, my stepfather": the mention
+    // this one stands in apposition to
+    pub apposed_to: Option<usize>,
+    pub entity: Option<usize>,
     // for a resolved pronoun: the mention it refers to, after following
     // pronoun chains
     pub antecedent: Option<usize>,
@@ -119,6 +131,14 @@ pub struct Doc {
     pub quotes: Vec<Quote>,
     // genders learnt for names: "Holmes ... he" makes Holmes male
     pub genders: Vec<(String, Gender)>,
+    pub entities: Vec<Entity>,
+    // the entity of "I" outside all quotes
+    pub narrator: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Entity {
+    pub mentions: Vec<usize>,
 }
 
 /// `paragraphs` lists the index of the first sentence of each paragraph;
@@ -238,6 +258,8 @@ fn attribute(doc: &mut Doc) {
             .filter(|(_, m)| m.speaker && m.sentence >= a && m.sentence <= b && !inside(doc, m, q))
             .find_map(|(i, m)| match m.kind {
                 Kind::Pronoun if m.person == 3 => m.antecedent,
+                // "I gasped": the narrator speaks
+                Kind::Pronoun if m.person == 1 && m.number != Number::Plural && m.quote.is_none() => Some(i),
                 Kind::Pronoun => None,
                 _ => Some(i),
             });
@@ -291,6 +313,9 @@ fn attribute(doc: &mut Doc) {
 // Two mentions that name the same thing, as far as pronoun chains and
 // identical names tell.
 fn same(doc: &Doc, a: usize, b: usize) -> bool {
+    if let (Some(x), Some(y)) = (doc.mentions[a].entity, doc.mentions[b].entity) {
+        return x == y;
+    }
     let (a, b) = (root(doc, a), root(doc, b));
     if a == b {
         return true;
@@ -717,6 +742,8 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
         && k.iter().filter(|x| is_np(label(x)) || leaf(x).is_some_and(|(t, _)| t == "PRP" || t.starts_with("NNP"))).count() > 1;
     let mut pos = start;
     let mut last_np: Option<usize> = own;
+    let np_children = k.iter().filter(|x| is_np(label(x)) && !ends_with_pos(x)).count();
+    let mut first_np: Option<usize> = None;
     for x in k {
         let before = doc.mentions.len();
         match x {
@@ -750,6 +777,14 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                 walk(x, pos, sentence, c, doc);
                 if is_np(l) && !ends_with_pos(x) && doc.mentions.len() > before && !coordination {
                     last_np = Some(before);
+                    // two phrases side by side name one thing
+                    if doc.mentions[before].start == pos {
+                        match first_np {
+                            None => first_np = Some(before),
+                            Some(f) if np_children >= 2 && doc.mentions[before].kind != Kind::Pronoun => doc.mentions[before].apposed_to = Some(f),
+                            _ => {}
+                        }
+                    }
                 }
                 if is_np(l) && coordination && doc.mentions.len() > before && doc.mentions[before].start == pos {
                     doc.mentions[before].conjunct = true;
@@ -790,7 +825,11 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
     if core.len() == 1 && (matches!(core[0].0, "PRP" | "PRP$") || (core[0].0 == "DT" && matches!(core[0].1.to_lowercase().as_str(), "this" | "that" | "these" | "those"))) {
         return Some(word_mention(core[0].1, core[0].0, start, sentence, ctx, doc));
     }
-    let coordinated = core.iter().any(|(t, w)| *t == "CC" && matches!(w.to_lowercase().as_str(), "and" | "both"));
+    // "John and Mary" is plural, "a clever and ruthless man" is not
+    let coordinated = core
+        .iter()
+        .enumerate()
+        .any(|(i, (t, w))| *t == "CC" && matches!(w.to_lowercase().as_str(), "and" | "both") && core[..i].iter().any(|(t, _)| t.starts_with("NN")));
     let negative = core.first().is_some_and(|(_, w)| matches!(w.to_lowercase().as_str(), "no" | "none" | "neither" | "nobody" | "nothing"));
     // a name: the run of NNP at the end, with its title
     let names: Vec<&(&str, &str)> = core.iter().filter(|(t, _)| t.starts_with("NNP")).collect();
@@ -810,6 +849,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
             None
         };
         let number = if coordinated || names.iter().any(|(t, _)| *t == "NNPS") { Number::Plural } else { Number::Singular };
+        let indefinite = matches!(core[0].1.to_lowercase().as_str(), "a" | "an");
         return Some(Mention {
             sentence,
             start,
@@ -827,16 +867,24 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
             clause: ctx.clause,
             np_parent: ctx.np_parent,
             conjunct: false,
-            indefinite: false,
+            indefinite,
             negative,
             expletive: false,
             quote: None,
             speaker: false,
+            apposed_to: None,
+            entity: None,
             antecedent: None,
             candidates: Vec::new(),
         });
     }
-    let (ht, hw) = *core.iter().rev().find(|(t, _)| matches!(*t, "NN" | "NNS" | "NNP" | "NNPS"))?;
+    // "my sister Julia": the common noun says what the thing is, the name
+    // after it only names it
+    let (ht, hw) = *core
+        .iter()
+        .rev()
+        .find(|(t, _)| matches!(*t, "NN" | "NNS"))
+        .or_else(|| core.iter().rev().find(|(t, _)| matches!(*t, "NNP" | "NNPS")))?;
     let head = hw.to_lowercase();
     let number = if coordinated || ht.ends_with('S') { Number::Plural } else { Number::Singular };
     let det = core.first().map(|(_, w)| w.to_lowercase()).unwrap_or_default();
@@ -863,6 +911,8 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
         expletive: false,
         quote: None,
         speaker: false,
+        apposed_to: None,
+        entity: None,
         antecedent: None,
         candidates: Vec::new(),
     })
@@ -897,6 +947,8 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
             expletive: false,
             quote: None,
             speaker: false,
+            apposed_to: None,
+            entity: None,
             antecedent: None,
             candidates: Vec::new(),
         };
@@ -938,9 +990,34 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
         expletive: false,
         quote: None,
         speaker: false,
+        apposed_to: None,
+        entity: None,
         antecedent: None,
         candidates: Vec::new(),
     }
+}
+
+// The mention that stands for what mention `i` refers to, as seen from
+// mention `at`: the latest name of its entity before that point, else its
+// latest description, else the end of its pronoun chain.
+fn canonical(doc: &Doc, i: usize, at: usize) -> usize {
+    if let Some(e) = doc.mentions[i].entity {
+        let ms = &doc.entities[e].mentions;
+        // a predicate ("he is a hard man") or an indefinite ("a Roylott")
+        // says what a thing is like, not which thing it is
+        for (kind, indefinite) in [(Kind::Name, false), (Kind::Nominal, false), (Kind::Name, true), (Kind::Nominal, true)] {
+            if let Some(&n) = ms.iter().rev().find(|&&m| {
+                let o = &doc.mentions[m];
+                m < at && o.kind == kind && o.role != Role::Predicate && (indefinite || !o.indefinite)
+            }) {
+                return n;
+            }
+        }
+        if let Some(&n) = ms.iter().rev().find(|&&m| m < at && doc.mentions[m].kind != Kind::Pronoun) {
+            return n;
+        }
+    }
+    root(doc, i)
 }
 
 // The mention a chain of pronouns ends in.
@@ -976,6 +1053,138 @@ fn gender_of(doc: &Doc, m: &Mention) -> Option<Gender> {
     doc.genders.iter().find(|(n, _)| same_form(n, &h)).map(|(_, g)| *g)
 }
 
+fn join(doc: &mut Doc, i: usize, e: usize) {
+    doc.mentions[i].entity = Some(e);
+    doc.entities[e].mentions.push(i);
+}
+
+fn new_entity(doc: &mut Doc, i: usize) -> usize {
+    doc.entities.push(Entity { mentions: vec![i] });
+    let e = doc.entities.len() - 1;
+    doc.mentions[i].entity = Some(e);
+    e
+}
+
+fn entity_gender(doc: &Doc, e: usize) -> Option<Gender> {
+    doc.entities[e].mentions.iter().find_map(|&m| {
+        let m = &doc.mentions[m];
+        if m.kind == Kind::Pronoun { None } else { gender_of(doc, m) }
+    })
+}
+
+fn entity_person(doc: &Doc, e: usize) -> bool {
+    doc.entities[e].mentions.iter().any(|&m| {
+        let m = &doc.mentions[m];
+        m.kind != Kind::Pronoun && (is_person(m) || m.class == Some(Class::Person))
+    })
+}
+
+// A place, unless the same thing is also spoken of as a person ("to
+// Holmes" marks a name as a place only when nothing else is known).
+fn entity_place(doc: &Doc, e: usize) -> bool {
+    doc.entities[e].mentions.iter().any(|&m| doc.mentions[m].class == Some(Class::Location)) && !entity_person(doc, e)
+}
+
+// the title a person noun stands for: "the doctor" is "Dr. Roylott"
+const TITLE_NOUNS: &[(&str, &str)] = &[
+    ("dr", "doctor"),
+    ("prof", "professor"),
+    ("professor", "professor"),
+    ("captain", "captain"),
+    ("colonel", "colonel"),
+    ("major", "major"),
+    ("general", "general"),
+    ("king", "king"),
+    ("queen", "queen"),
+    ("prince", "prince"),
+    ("princess", "princess"),
+    ("lord", "lord"),
+    ("lady", "lady"),
+    ("sir", "sir"),
+];
+
+// Whose a thing is, as the phrase says it: "my" for "my sister", "my
+// mother" for "my mother's maiden sister". Two descriptions with the same
+// noun but different owners are different things.
+fn possessor_of(m: &Mention) -> Option<String> {
+    let t = m.text.to_lowercase();
+    if let Some(i) = t.rfind(" 's ") {
+        return Some(t[..i].to_string());
+    }
+    let first = t.split_whitespace().next()?;
+    matches!(first, "my" | "your" | "his" | "her" | "its" | "our" | "their").then(|| first.to_string())
+}
+
+const GENERIC_PERSON: &[&str] = &["woman", "lady", "girl", "man", "gentleman", "boy", "lad", "fellow", "chap", "guy", "lass", "maiden"];
+
+fn title_noun(m: &Mention) -> Option<&'static str> {
+    let first = m.head.split_whitespace().next()?.trim_matches('.').to_lowercase();
+    TITLE_NOUNS.iter().find(|(t, _)| *t == first).map(|(_, n)| *n)
+}
+
+// The entity a name or a description belongs to, by the rules in the
+// module documentation; a new one if none fits.
+fn link(doc: &mut Doc, i: usize) {
+    let m = doc.mentions[i].clone();
+    if let Some(a) = m.apposed_to
+        && let Some(e) = doc.mentions[a].entity
+    {
+        return join(doc, i, e);
+    }
+    let head = lexicon::singular(&m.head);
+    let recent = |e: usize| m.sentence - doc.mentions[*doc.entities[e].mentions.last().unwrap()].sentence <= 60;
+    let definite = m.kind == Kind::Nominal && !m.indefinite && !m.negative;
+    // entities by their last mention, latest first
+    let mut order: Vec<usize> = (0..doc.entities.len()).filter(|&e| recent(e)).collect();
+    order.sort_by_key(|&e| std::cmp::Reverse(*doc.entities[e].mentions.last().unwrap()));
+    // the same name; the same noun, or the title the noun stands for
+    let mut found = order.iter().copied().find(|&e| {
+        doc.entities[e].mentions.iter().any(|&j| {
+            let o = &doc.mentions[j];
+            match m.kind {
+                Kind::Name => o.kind == Kind::Name && same_form(&o.head.to_lowercase(), &m.head.to_lowercase()),
+                Kind::Nominal if definite => {
+                    (o.kind == Kind::Nominal && lexicon::singular(&o.head) == head && o.number == m.number && possessor_of(o).is_none_or(|a| possessor_of(&m).is_none_or(|b| a == b)))
+                        || (o.kind == Kind::Name && title_noun(o) == Some(head.as_str()))
+                }
+                _ => false,
+            }
+        })
+    });
+    // "I am Dr. Roylott", "this is the room": what the subject is; "he is
+    // a hard man" only says what he is like, and "you are Holmes" names a
+    // known person, who was found above
+    if found.is_none()
+        && m.role == Role::Predicate
+        && !m.negative
+        && !m.indefinite
+        && let Some(sj) = doc.clauses[m.clause].subject
+        && let Some(e) = doc.mentions[sj].entity
+        && !doc.mentions[sj].expletive
+        && doc.mentions[sj].person != 2
+    {
+        found = Some(e);
+    }
+    // "the woman": the last person described (not only named) as female;
+    // only for a noun that says nothing but the gender, not for "the
+    // sister" or "my mother"
+    if found.is_none() && definite && m.gender.is_some() && m.number == Number::Singular && GENERIC_PERSON.contains(&head.as_str()) {
+        found = order.iter().copied().find(|&e| {
+            entity_gender(doc, e) == m.gender
+                && doc.entities[e].mentions.iter().any(|&j| {
+                    let o = &doc.mentions[j];
+                    o.kind == Kind::Nominal && is_person(o) && o.number == Number::Singular
+                })
+        });
+    }
+    match found {
+        Some(e) => join(doc, i, e),
+        None => {
+            new_entity(doc, i);
+        }
+    }
+}
+
 fn is_person(m: &Mention) -> bool {
     match m.kind {
         Kind::Name => m.class != Some(Class::Location),
@@ -985,7 +1194,9 @@ fn is_person(m: &Mention) -> bool {
 }
 
 fn agrees(doc: &Doc, p: &Mention, c: &Mention) -> bool {
-    let cg = gender_of(doc, c);
+    let cg = c.entity.and_then(|e| entity_gender(doc, e)).or_else(|| gender_of(doc, c));
+    let person = c.entity.is_some_and(|e| entity_person(doc, e)) || is_person(c);
+    let place = c.entity.is_some_and(|e| entity_place(doc, e)) || c.class == Some(Class::Location);
     let neuter = matches!(p.head.as_str(), "it" | "its" | "itself" | "this" | "that" | "these" | "those");
     let plural = p.number == Number::Plural;
     if plural {
@@ -1001,10 +1212,10 @@ fn agrees(doc: &Doc, p: &Mention, c: &Mention) -> bool {
         if c.kind == Kind::Pronoun {
             return c.gender.is_none() && c.person == 3;
         }
-        if is_person(c) {
+        if person || cg.is_some() {
             return false;
         }
-        if c.kind == Kind::Name && c.class != Some(Class::Location) {
+        if c.kind == Kind::Name && !place {
             return false;
         }
         return c.class != Some(Class::Time);
@@ -1016,12 +1227,13 @@ fn agrees(doc: &Doc, p: &Mention, c: &Mention) -> bool {
     }
     match c.kind {
         Kind::Pronoun => cg == p.gender,
-        Kind::Name => c.class != Some(Class::Location),
-        Kind::Nominal => is_person(c) || c.gender.is_some(),
+        Kind::Name => !place,
+        Kind::Nominal => person || cg.is_some(),
     }
 }
 
 const LEARN_MARGIN: f32 = 0.5;
+const ENTITY_WEIGHT: f32 = 0.05;
 
 fn role_score(r: Role) -> f32 {
     match r {
@@ -1080,6 +1292,27 @@ fn score(doc: &Doc, pi: usize, ci: usize) -> f32 {
             _ => {}
         }
     }
+    // who has just spoken is who the narrative goes on about, above all
+    // when the pronoun is the subject of another verb of speaking ("as he
+    // spoke")
+    if p.quote.is_none()
+        && let Some(e) = c.entity
+        && doc
+            .quotes
+            .iter()
+            .rev()
+            .find(|q| q.end <= (p.sentence, p.start) && p.sentence - q.end.0 <= 1)
+            .and_then(|q| q.speaker)
+            .and_then(|s| doc.mentions[s].entity)
+            == Some(e)
+    {
+        s += if p.speaker { 1.5 } else { 0.5 };
+    }
+    // what the text has talked about more
+    if let Some(e) = c.entity {
+        let n = doc.entities[e].mentions.iter().filter(|&&m| m < pi).count();
+        s += ENTITY_WEIGHT * n.min(5) as f32;
+    }
     // a thing the last sentences already referred to by "it" is in focus
     // (for people, gender and speech do this work)
     if p.gender.is_none() {
@@ -1091,24 +1324,46 @@ fn score(doc: &Doc, pi: usize, ci: usize) -> f32 {
 }
 
 pub fn resolve(doc: &mut Doc) {
+    doc.entities.clear();
+    doc.narrator = None;
+    for m in &mut doc.mentions {
+        m.entity = None;
+    }
     for i in 0..doc.mentions.len() {
         let p = doc.mentions[i].clone();
-        if p.kind != Kind::Pronoun || p.expletive {
+        if p.kind != Kind::Pronoun {
+            if !p.expletive {
+                link(doc, i);
+            }
+            continue;
+        }
+        if p.expletive {
             continue;
         }
         let (speaker, addressees) = match p.quote {
             Some(q) => (doc.quotes[q].speaker, doc.quotes[q].addressees.clone()),
             None => (None, Vec::new()),
         };
-        // inside a quote, "I" is the speaker and "you" the person spoken to
+        // inside a quote, "I" is the speaker and "you" the person spoken to;
+        // outside, "I" is the narrator
         if p.person < 3 {
+            if p.person == 1 && p.number != Number::Plural && p.quote.is_none() {
+                match doc.narrator {
+                    Some(e) => join(doc, i, e),
+                    None => doc.narrator = Some(new_entity(doc, i)),
+                }
+                continue;
+            }
             let who = match p.person {
                 1 if p.number != Number::Plural => speaker,
                 2 => addressees.first().copied(),
                 _ => None,
             };
-            doc.mentions[i].antecedent = who.map(|w| root(doc, w));
+            doc.mentions[i].antecedent = who.map(|w| canonical(doc, w, i));
             doc.mentions[i].candidates = who.map(|w| vec![(w, 1.0)]).unwrap_or_default();
+            if let Some(e) = who.and_then(|w| doc.mentions[w].entity) {
+                join(doc, i, e);
+            }
             continue;
         }
         // the subject of the pronoun's clause, or of the clause an
@@ -1135,7 +1390,8 @@ pub fn resolve(doc: &mut Doc) {
             let rel_span = doc.clauses[p.clause].relative_span;
             for j in (0..i).rev() {
                 let c = &doc.mentions[j];
-                if c.conjunct || c.negative || c.expletive || c.role == Role::Vocative {
+                // a conjunct is one of the things coordinated, not the group
+                if (c.conjunct && p.number == Number::Plural) || c.negative || c.expletive || c.role == Role::Vocative {
                     continue;
                 }
                 if c.kind == Kind::Pronoun && (c.person != 3 || c.antecedent.is_none()) {
@@ -1165,6 +1421,16 @@ pub fn resolve(doc: &mut Doc) {
             }
         }
         cands.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        // one candidate per entity: its best mention
+        let mut seen: Vec<usize> = Vec::new();
+        cands.retain(|&(j, _)| match doc.mentions[j].entity {
+            Some(e) if seen.contains(&e) => false,
+            Some(e) => {
+                seen.push(e);
+                true
+            }
+            None => true,
+        });
         // a clear winner without a gender teaches one to its name
         if let (Some(g), Some(&(a, top))) = (p.gender, cands.first())
             && cands.get(1).is_none_or(|&(_, next)| top - next >= LEARN_MARGIN)
@@ -1179,7 +1445,10 @@ pub fn resolve(doc: &mut Doc) {
         m.candidates = cands;
         m.antecedent = m.candidates.first().map(|&(j, _)| j);
         if let Some(a) = m.antecedent {
-            let r = root(doc, a);
+            if let Some(e) = doc.mentions[a].entity {
+                join(doc, i, e);
+            }
+            let r = canonical(doc, a, i);
             doc.mentions[i].antecedent = Some(r);
         }
     }
@@ -1191,13 +1460,14 @@ pub fn resolve(doc: &mut Doc) {
 pub fn to_mentions(doc: &Doc) -> Vec<mentions::Mention> {
     doc.mentions
         .iter()
-        .map(|m| {
+        .enumerate()
+        .map(|(i, m)| {
             let mut seen = Vec::new();
             let candidates = m
                 .candidates
                 .iter()
                 .filter_map(|&(j, s)| {
-                    let r = root(doc, j);
+                    let r = canonical(doc, j, i);
                     if seen.contains(&r) {
                         return None;
                     }
@@ -1356,6 +1626,33 @@ mod tests {
         assert_eq!(d.quotes[0].addressees.iter().map(|&a| d.mentions[a].text.clone()).collect::<Vec<_>>(), vec!["Watson"]);
         assert_eq!(answer(&d, 2, "You"), "Watson");
         assert_eq!(answer(&d, 2, "he"), "Holmes");
+    }
+
+    #[test]
+    fn a_description_joins_the_entity_it_describes() {
+        // A young lady came in. Mrs. Hudson left. The woman shivered. Her hands shook.
+        let d = doc(&[
+            "(S (NP (DT A) (JJ young) (NN lady)) (VP (VBD came) (PRT (RP in))) (. .))",
+            "(S (NP (NNP Mrs.) (NNP Hudson)) (VP (VBD left)) (. .))",
+            "(S (NP (DT The) (NN woman)) (VP (VBD shivered)) (. .))",
+            "(S (NP (PRP$ Her) (NNS hands)) (VP (VBD shook)) (. .))",
+        ]);
+        let lady = d.mentions.iter().position(|m| m.text == "A young lady").unwrap();
+        let woman = d.mentions.iter().position(|m| m.text == "The woman").unwrap();
+        assert_eq!(d.mentions[lady].entity, d.mentions[woman].entity);
+        assert_eq!(answer(&d, 3, "Her"), "The woman");
+    }
+
+    #[test]
+    fn an_apposition_names_the_same_person() {
+        // I studied the methods of my friend Sherlock Holmes. He worked.
+        let d = doc(&[
+            "(S (NP (PRP I)) (VP (VBD studied) (NP (NP (DT the) (NNS methods)) (PP (IN of) (NP (NP (PRP$ my) (NN friend)) (NP (NNP Sherlock) (NNP Holmes)))))) (. .))",
+            "(S (NP (PRP He)) (VP (VBD worked)) (. .))",
+        ]);
+        let friend = d.mentions.iter().position(|m| m.text == "my friend").unwrap();
+        let holmes = d.mentions.iter().position(|m| m.text == "Sherlock Holmes").unwrap();
+        assert_eq!(d.mentions[friend].entity, d.mentions[holmes].entity);
     }
 
     #[test]
