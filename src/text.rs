@@ -204,6 +204,38 @@ fn split_hyphenated(word: &str) -> Option<Vec<&str>> {
 pub fn split_hyphens(sent: &Sentence) -> Sentence {
     let mut out = Sentence { words: Vec::new(), space_after: Vec::new() };
     for (w, &space) in sent.words.iter().zip(&sent.space_after) {
+        // "client--", "Eglonitz--here": a dash is a word of its own
+        if w.contains("--") && !is_url_or_email(w) {
+            let mut pieces: Vec<String> = Vec::new();
+            for (i, part) in w.split("--").enumerate() {
+                if i > 0 {
+                    pieces.push("--".into());
+                }
+                if !part.is_empty() {
+                    pieces.push(part.to_string());
+                }
+            }
+            for piece in &pieces {
+                match split_hyphenated(piece) {
+                    Some(parts) => {
+                        for (i, p) in parts.iter().enumerate() {
+                            if i > 0 {
+                                out.words.push("-".into());
+                                out.space_after.push(false);
+                            }
+                            out.words.push(p.to_string());
+                            out.space_after.push(false);
+                        }
+                    }
+                    None => {
+                        out.words.push(piece.clone());
+                        out.space_after.push(false);
+                    }
+                }
+            }
+            *out.space_after.last_mut().unwrap() = space;
+            continue;
+        }
         match split_hyphenated(w) {
             Some(parts) => {
                 for (i, p) in parts.iter().enumerate() {
