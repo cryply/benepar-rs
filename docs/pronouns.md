@@ -351,16 +351,22 @@ and chains (5.2) use only clear resolutions.
   with its antecedent, drafted by a chat model and scored by
   examples/pronoun_gold.rs with alias groups for the characters. First
   resolver (mentions.rs): 61.0% overall; his 83, he 80, she 61, her 50,
-  it 38. Second resolver (resolve.rs, `--new`): 86.9% overall; he 95,
-  his 95, her 92, she 91, it 76. The draft was corrected by hand where
+  it 38. Second resolver (resolve.rs, `--new`): 88.7% overall; he 95,
+  his 96, her 95, she 91, it 78. The draft was corrected by hand where
   the misses showed it wrong (docs/errors.md, group 8).
 - Second story: "A Scandal in Bohemia" (508 pronouns), gold drafted the
   same way but not yet corrected by hand, so part of the misses are the
-  draft's. Second resolver: 65.7% overall; he 83, his 84, she 64, her 64,
-  it 49. The rules added for it (a note that "says" something is not a
+  draft's. Second resolver: 66.7% overall; he 86, his 84, she 71, her 67,
+  it 47. The rules added for it (a note that "says" something is not a
   speaker, a talk retold inside a quote, "your Majesty", "the Temple",
   "said Holmes, springing", a name with a hyphen) left the first story
-  at 86.9.
+  at 86.9; the syntactic fixes after the second error review (relative
+  clauses, "than himself", "I thought it as well that", "Miss Roylott",
+  places after verbs of motion, "said he" and the next quote) took it
+  to 88.7; correcting the gold where that review showed it wrong, 89.9;
+  "it" that names what is just seen or felt ("It is fear", "It was the
+  band!") answered by the predicate when nothing before it scores well,
+  90.3.
 
 ## 10. What the code does not do yet
 
