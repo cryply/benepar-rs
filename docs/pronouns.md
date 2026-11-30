@@ -366,7 +366,21 @@ and chains (5.2) use only clear resolutions.
   to 88.7; correcting the gold where that review showed it wrong, 89.9;
   "it" that names what is just seen or felt ("It is fear", "It was the
   band!") answered by the predicate when nothing before it scores well,
-  90.3.
+  90.3; the first subject pronoun of narration after a quote taken for
+  the one who spoke it, a talk that stopped pages ago not carried on by
+  its speakers, the one called by name answering also when the caller
+  went on in another quote, "our new visitor" kept apart from "our
+  visitor", "the beautiful creature" allowed as a person, and the gold
+  aliases for Roylott as "our new visitor", "this apparition" and "the
+  old man", 91.1.
+- Tried and dropped, as they lost more than they won on the stories: a
+  bonus for the entity mentioned most in the last 30 sentences; a bonus
+  for a thing just introduced in the narration before a quote ("He threw
+  over a sheet of notepaper. 'It came by the last post'"); a penalty for
+  one of a coordinated pair ("My sister Julia and I"); the most mentioned
+  woman of the story for a "she" with nobody near; joining the speaker of
+  "I am Dr. Grimesby Roylott" to the entity the name belongs to (the
+  speaker found by alternation is too often wrong).
 
 ## 10. What the code does not do yet
 
