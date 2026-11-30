@@ -122,6 +122,8 @@ pub struct Mention {
     // "he placed it beside him": after a preposition of place, where the
     // pronoun may be the subject itself
     pub locative: bool,
+    // the preposition the mention stands after, if any
+    pub prep: Option<String>,
     // "my friend Sherlock Holmes", "his son, my stepfather": the mention
     // this one stands in apposition to
     pub apposed_to: Option<usize>,
@@ -512,6 +514,22 @@ const PLACE_WORDS: &[&str] = &[
     "avenue", "street", "road", "lodge", "square", "park", "wood", "lane", "hall", "house", "inn", "hotel", "station", "bridge",
     "castle", "court", "place", "terrace", "gardens", "mews", "row", "church", "temple", "abbey", "manor", "cross", "circus",
     "crescent", "villa", "cottage", "farm", "mill", "hill", "lake", "river", "bay", "island", "street", "city", "town", "village",
+];
+
+const SPATIAL_PREPOSITIONS: &[&str] = &[
+    "on", "upon", "in", "into", "at", "over", "under", "beneath", "through", "round", "around", "across", "inside", "within",
+    "behind", "beside", "near", "onto", "off", "along", "past", "beyond", "below", "above", "against", "towards", "toward",
+];
+
+const APPROACH_VERBS: &[&str] = &["draw", "drew", "drawn", "step", "stepped", "get", "got", "lead", "led", "bring", "brought", "take", "took", "turn", "turned", "point", "pointed"];
+
+const HANDLING_VERBS: &[&str] = &[
+    "see", "sees", "saw", "seen", "look", "looked", "examine", "examined", "touch", "touched", "take", "takes", "took", "taken",
+    "hold", "held", "open", "opened", "close", "closed", "shut", "throw", "threw", "thrown", "pick", "picked", "carry", "carried",
+    "put", "place", "placed", "lift", "lifted", "draw", "drew", "drawn", "push", "pushed", "pull", "pulled", "strike", "struck",
+    "break", "broke", "broken", "bend", "bent", "cross", "crossed", "enter", "entered", "climb", "climbed", "wear", "wore", "worn",
+    "stare", "stared", "watch", "watched", "reach", "reached", "drop", "dropped", "light", "lit", "lighted", "fasten", "fastened",
+    "cut", "tear", "tore", "torn", "fold", "folded", "hang", "hung", "lay", "laid", "set", "seize", "seized", "grasp", "grasped",
 ];
 
 const LOCATIVE_PREPOSITIONS: &[&str] = &["beside", "behind", "near", "around", "round", "before", "beneath", "below", "above", "under", "beyond", "opposite"];
@@ -930,8 +948,11 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                     _ => ctx.clause,
                 };
                 walk(x, pos, sentence, Ctx { role, np_parent: ctx.np_parent, clause, ..ctx_same(&ctx) }, doc);
-                if LOCATIVE_PREPOSITIONS.contains(&prep.as_str()) && doc.mentions.len() > before && doc.mentions[before].kind == Kind::Pronoun {
-                    doc.mentions[before].locative = true;
+                if doc.mentions.len() > before && doc.mentions[before].start == pos {
+                    doc.mentions[before].prep = Some(prep.clone());
+                    if LOCATIVE_PREPOSITIONS.contains(&prep.as_str()) && doc.mentions[before].kind == Kind::Pronoun {
+                        doc.mentions[before].locative = true;
+                    }
                 }
                 // "in Evanston", "Roylott of Stoke Moran": a
                 // name with no title and no known gender after a preposition
@@ -1183,6 +1204,7 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                 speaker: false,
                 fronted: false,
                 locative: false,
+                prep: None,
                 apposed_to: None,
                 entity: None,
                 antecedent: None,
@@ -1293,6 +1315,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
             speaker: false,
             fronted: false,
             locative: false,
+            prep: None,
             apposed_to: None,
             entity: None,
             antecedent: None,
@@ -1349,6 +1372,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
         speaker: false,
         fronted: false,
         locative: false,
+        prep: None,
         apposed_to: None,
         entity: None,
         antecedent: None,
@@ -1388,6 +1412,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
             speaker: false,
             fronted: false,
             locative: false,
+            prep: None,
             apposed_to: None,
             entity: None,
             antecedent: None,
@@ -1434,6 +1459,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
         speaker: false,
         fronted: false,
         locative: false,
+        prep: None,
         apposed_to: None,
         entity: None,
         antecedent: None,
@@ -1749,6 +1775,7 @@ fn inside_clause(doc: &Doc, clause: usize, ancestor: usize) -> bool {
 const LEARN_MARGIN: f32 = 0.5;
 const ENTITY_WEIGHT: f32 = 0.05;
 const OWNER_BONUS: f32 = 0.5;
+const THING_PENALTY: f32 = 1.0;
 // sentences of narration after which a conversation is over
 const TALK_GAP: usize = 12;
 const PREDICATE_THRESHOLD: f32 = 2.0;
@@ -1810,6 +1837,32 @@ fn score(doc: &Doc, pi: usize, ci: usize) -> f32 {
         && doc.quotes[q].speaker.is_some_and(|s| p.quote.and_then(|pq| doc.quotes[pq].speaker).is_none_or(|t| !same(doc, s, t)))
     {
         s -= 0.5;
+    }
+    // "stared at it", "standing on it", "saw it": what one is at, on or
+    // in, sees or holds, is a thing, not a thought
+    if p.gender.is_none() && p.number != Number::Plural && !p.possessive {
+        let verb = doc.clauses[p.clause].verb.as_deref();
+        let spatial = p.prep.as_deref().is_some_and(|pr| {
+            SPATIAL_PREPOSITIONS.contains(&pr) || (pr == "to" && verb.is_some_and(|v| MOTION_VERBS.contains(&v) || APPROACH_VERBS.contains(&v)))
+        });
+        let handled = p.role == Role::Object && verb.is_some_and(|v| HANDLING_VERBS.contains(&v));
+        if spatial || handled {
+            match c.kind {
+                Kind::Nominal => {
+                    let head = lexicon::singular(&c.head);
+                    let classes = lexicon::classes(&head);
+                    // "watch" is a thing before it is a time, "time" is not
+                    let thing = classes.iter().any(|k| matches!(k, Class::Other | Class::Location | Class::Animal | Class::Group))
+                        && classes.iter().position(|k| *k == Class::Time).is_none_or(|t| classes.iter().position(|k| *k == Class::Other).is_some_and(|o| o < t));
+                    if !thing && !classes.is_empty() {
+                        s -= THING_PENALTY;
+                    }
+                }
+                // "this" and "that" mostly stand for what was said
+                Kind::Pronoun if matches!(c.head.as_str(), "this" | "that") => s -= THING_PENALTY,
+                _ => {}
+            }
+        }
     }
     // "it" doing or undergoing something is more likely an animal than an
     // idea
