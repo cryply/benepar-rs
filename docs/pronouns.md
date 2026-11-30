@@ -384,6 +384,17 @@ and chains (5.2) use only clear resolutions.
   tears off the mask, "It must be recovered" is the photograph, the
   housekeeper's mistress is Irene, "I thank your Majesty" is Holmes) and
   aliases added for the disguises and descriptions: 72.0.
+- "It" and what one does with it: after a preposition of place ("stared
+  at it", "standing on it", "drew up to it") or as the object of a verb
+  of seeing or handling, a candidate whose noun has no reading as a
+  thing, place, animal or group in WordNet ("the good sense", "an
+  inspection", "some time", "this") is set back by 1.0. First story
+  91.1, second 72.0. The gain is small because the WordNet classes are
+  coarse: "fire" reads as an event before a thing, "watch" as a thing
+  before a time, and the lexicon cannot tell a bed from a chair for
+  "stared at" or "stood on". The misses left in this group need what a
+  verb usually takes as its object, which is a matter of counts over a
+  corpus, not of classes.
 - Tried and dropped, as they lost more than they won on the stories: a
   bonus for the entity mentioned most in the last 30 sentences; a bonus
   for a thing just introduced in the narration before a quote ("He threw
