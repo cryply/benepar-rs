@@ -119,6 +119,9 @@ pub struct Mention {
     // in a phrase that is a direct part of its clause but not of the verb
     // phrase: a fronted "To Holmes" or "In his eyes"
     pub fronted: bool,
+    // "he placed it beside him": after a preposition of place, where the
+    // pronoun may be the subject itself
+    pub locative: bool,
     // "my friend Sherlock Holmes", "his son, my stepfather": the mention
     // this one stands in apposition to
     pub apposed_to: Option<usize>,
@@ -142,6 +145,8 @@ pub struct Doc {
     pub narrator: Option<usize>,
     // the first sentence of each paragraph
     pub paragraphs: Vec<usize>,
+    // the sentences that end with a colon, announcing what follows
+    pub announcing: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -160,6 +165,11 @@ pub fn analyze(trees: &[Node], paragraphs: &[usize]) -> Doc {
         let t = expand(t);
         extract(&t, i, &mut doc);
         quotes(&t, i, paragraphs.contains(&i), &mut open, &mut doc);
+        let mut lv = Vec::new();
+        leaves(&t, &mut lv);
+        if lv.iter().rev().find(|(t, _)| !matches!(*t, "''" | "``")).is_some_and(|(_, w)| *w == ":") {
+            doc.announcing.push(i);
+        }
     }
     for q in &mut doc.quotes {
         if q.end == (usize::MAX, 0) {
@@ -281,6 +291,20 @@ fn attribute(doc: &mut Doc) {
                 },
                 Kind::Pronoun => None,
                 _ => Some(i),
+            })
+            // "he whispered into my ear the words:" and the quote in the
+            // next paragraph
+            .or_else(|| {
+                let prev = a.checked_sub(1)?;
+                if !doc.announcing.contains(&prev) {
+                    return None;
+                }
+                doc.mentions.iter().enumerate().filter(|(_, m)| m.speaker && m.sentence == prev && m.quote.is_none()).find_map(|(i, m)| match m.kind {
+                    Kind::Pronoun if m.person == 3 => m.antecedent,
+                    Kind::Pronoun if m.person == 1 && m.number != Number::Plural => Some(i),
+                    Kind::Pronoun => None,
+                    _ => Some(i),
+                })
             });
         // a vocative inside the quote names who is spoken to
         let mut addressees: Vec<usize> = doc
@@ -322,13 +346,34 @@ fn attribute(doc: &mut Doc) {
                         doc.quotes[p].addressees.iter().copied().find(|&a| (doc.mentions[a].role == Role::Vocative || doc.mentions[a].person == 2) && doc.mentions[a].quote == Some(p))
                     })
                 });
+                // whoever is called by name inside the quote is not saying it
+                let own: Vec<usize> = addressees.iter().copied().filter(|&a| doc.mentions[a].role == Role::Vocative || doc.mentions[a].person == 2).collect();
+                let not_own = |s: Option<usize>| s.filter(|&s| !own.iter().any(|&a| same(doc, a, s)));
+                // "I nodded to show that I had heard." and the other goes on:
+                // a turn taken in narration between the quotes is a turn
+                let turned = |who: usize| {
+                    last_quote.is_some_and(|lp| {
+                        doc.mentions.iter().any(|m| {
+                            m.quote.is_none()
+                                && m.role == Role::Subject
+                                && !m.speaker
+                                && m.sentence > doc.quotes[lp].end.0
+                                && m.sentence < doc.quotes[q].start.0
+                                && m.kind == Kind::Pronoun
+                                && m.person == 1
+                                && doc.mentions[who].person == 1
+                        })
+                    })
+                };
                 match (last, before, last_addressee) {
                     (Some(_), _, _) if called.is_some() => called,
-                    (Some(_), Some(b), _) => Some(b),
+                    (Some(l), Some(b), _) if turned(b) => Some(l),
+                    (Some(l), Some(b), _) => not_own(Some(b)).or_else(|| not_own(Some(l))),
                     // one speaker so far: the person spoken to answers,
                     // or the same speaker goes on
-                    (Some(_), None, Some(a)) => Some(a),
-                    (Some(l), None, None) => Some(l),
+                    (Some(l), None, Some(a)) if turned(a) => Some(l),
+                    (Some(l), None, Some(a)) => not_own(Some(a)).or_else(|| not_own(Some(l))),
+                    (Some(l), None, None) => not_own(Some(l)),
                     _ => None,
                 }
             }
@@ -461,11 +506,15 @@ const WEATHER: &[&str] = &["raining", "snowing", "cold", "hot", "warm", "dark", 
 // prepositions that put a thing somewhere; "to" and "from" are left out,
 // because one goes to a person as well as to a town
 const PLACE_PREPOSITIONS: &[&str] = &["in", "at", "into", "near", "through", "across", "within", "beside", "behind", "beyond", "outside", "inside", "around", "round", "along", "past", "onto"];
+const OUTCRY: &[&str] = &["god", "heavens", "heaven", "goodness", "gracious", "lord"];
+
 const PLACE_WORDS: &[&str] = &[
     "avenue", "street", "road", "lodge", "square", "park", "wood", "lane", "hall", "house", "inn", "hotel", "station", "bridge",
     "castle", "court", "place", "terrace", "gardens", "mews", "row", "church", "temple", "abbey", "manor", "cross", "circus",
     "crescent", "villa", "cottage", "farm", "mill", "hill", "lake", "river", "bay", "island", "street", "city", "town", "village",
 ];
+
+const LOCATIVE_PREPOSITIONS: &[&str] = &["beside", "behind", "near", "around", "round", "before", "beneath", "below", "above", "under", "beyond", "opposite"];
 
 const MOTION_VERBS: &[&str] = &[
     "go", "goes", "went", "gone", "going", "come", "comes", "came", "coming", "drive", "drives", "drove", "driven", "driving",
@@ -493,13 +542,16 @@ fn looks_vocative(t: &Node) -> bool {
     // Avenue" a place
     if lv.iter().all(|(tag, w)| tag.starts_with("NNP") && w.chars().next().is_some_and(|c| c.is_uppercase())) {
         let last = lv[lv.len() - 1].1.to_lowercase();
-        if PLACE_WORDS.contains(&last.as_str()) {
+        if PLACE_WORDS.contains(&last.as_str()) || OUTCRY.contains(&last.as_str()) {
             return false;
         }
         return lv.len() > 1 || !matches!(lexicon::class(&last), Some(Class::Time) | Some(Class::Abstract) | Some(Class::Other) | Some(Class::Location));
     }
     if lv.len() == 1 && lexicon::is_person(lv[0].1) {
         return true;
+    }
+    if OUTCRY.contains(&lv[lv.len() - 1].1.to_lowercase().as_str()) {
+        return false;
     }
     lv.len() >= 2
         && (lv[0].1.eq_ignore_ascii_case("my") || lv[0].1.eq_ignore_ascii_case("old"))
@@ -532,18 +584,21 @@ fn subject_child(c: &Node) -> Option<usize> {
     let address = |i: usize| {
         looks_vocative(&k[i]) && ((i > 0 && comma(i - 1) && !nps.iter().any(|&j| j < i && adjunct(j))) || (comma(i + 1) && (nps.len() > 1 || vp.is_none())))
     };
-    let before = nps.iter().copied().find(|&i| !address(i) && !adjunct(i));
-    if before.is_some() {
-        return before;
-    }
-    // "said Holmes, springing to his feet": the one who speaks comes
-    // after a bare verb of speaking
+    // "said Holmes, springing to his feet", '"I believe?" said she': the
+    // one who speaks comes right after a bare verb of speaking
     let bare = |v: usize| {
         kids(&k[v]).iter().all(|x| leaf(x).is_some_and(|(t, _)| t.starts_with("VB") || t == "RB"))
             && verb(&k[v]).is_some_and(|w| SPEECH_VERBS.contains(&w.as_str()))
     };
+    if let Some(v) = (0..k.len()).find(|&v| label(&k[v]) == "VP" && bare(v) && k.get(v + 1).is_some_and(|x| is_np(label(x)))) {
+        return Some(v + 1);
+    }
+    let before = nps.iter().copied().find(|&i| !address(i) && !adjunct(i));
+    if before.is_some() {
+        return before;
+    }
     if let Some(v) = vp
-        && (label(c) == "SINV" || bare(v))
+        && label(c) == "SINV"
     {
         return k.iter().skip(v + 1).position(|x| is_np(label(x))).map(|p| p + v + 1);
     }
@@ -786,8 +841,15 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
         return;
     }
     if is_clause(l) {
-        let vp = k.iter().find(|x| label(x) == "VP");
-        let verb_word = vp.and_then(verb);
+        // '"I believe?" said she': the verb of the subject is the one it
+        // follows when it comes after a verb
+        let subj_at = subject_child(t);
+        let vp = subj_at
+            .and_then(|s| s.checked_sub(1))
+            .map(|v| &k[v])
+            .filter(|x| label(x) == "VP")
+            .or_else(|| k.iter().find(|x| label(x) == "VP"));
+        let verb_word = vp.and_then(verb).or_else(|| verb(t));
         let speech = verb_word.as_deref().is_some_and(|v| SPEECH_VERBS.contains(&v));
         doc.clauses.push(Clause {
             sentence,
@@ -868,6 +930,9 @@ fn walk(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                     _ => ctx.clause,
                 };
                 walk(x, pos, sentence, Ctx { role, np_parent: ctx.np_parent, clause, ..ctx_same(&ctx) }, doc);
+                if LOCATIVE_PREPOSITIONS.contains(&prep.as_str()) && doc.mentions.len() > before && doc.mentions[before].kind == Kind::Pronoun {
+                    doc.mentions[before].locative = true;
+                }
                 // "in Evanston", "Roylott of Stoke Moran": a
                 // name with no title and no known gender after a preposition
                 // of place, or after "of" behind another name, is a place
@@ -1117,6 +1182,7 @@ fn walk_np(t: &Node, start: usize, sentence: usize, ctx: Ctx, doc: &mut Doc) {
                 quote: None,
                 speaker: false,
                 fronted: false,
+                locative: false,
                 apposed_to: None,
                 entity: None,
                 antecedent: None,
@@ -1226,6 +1292,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
             quote: None,
             speaker: false,
             fronted: false,
+            locative: false,
             apposed_to: None,
             entity: None,
             antecedent: None,
@@ -1281,6 +1348,7 @@ fn base_np(t: &Node, start: usize, sentence: usize, ctx: &Ctx, doc: &Doc) -> Opt
         quote: None,
         speaker: false,
         fronted: false,
+        locative: false,
         apposed_to: None,
         entity: None,
         antecedent: None,
@@ -1319,6 +1387,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
             quote: None,
             speaker: false,
             fronted: false,
+            locative: false,
             apposed_to: None,
             entity: None,
             antecedent: None,
@@ -1364,6 +1433,7 @@ fn word_mention(word: &str, tag: &str, start: usize, sentence: usize, ctx: &Ctx,
         quote: None,
         speaker: false,
         fronted: false,
+        locative: false,
         apposed_to: None,
         entity: None,
         antecedent: None,
@@ -1491,6 +1561,8 @@ fn possessor_of(m: &Mention) -> Option<String> {
 
 const CREATURE: &[&str] = &["creature", "animal", "beast", "brute"];
 
+const COMPANION: &[&str] = &["companion", "friend", "associate", "colleague", "comrade", "fellow-lodger"];
+
 // "your Majesty", "his Lordship": the person spoken to or of
 const HONORIFICS: &[&str] = &["majesty", "highness", "lordship", "ladyship", "grace", "honour", "honor", "excellency", "worship", "eminence"];
 
@@ -1550,6 +1622,16 @@ fn link(doc: &mut Doc, i: usize) {
             }
         })
     });
+    // "my companion", "my friend": the one the narrator goes about with,
+    // under whichever of these names
+    if found.is_none() && definite && m.quote.is_none() && possessor_of(&m).as_deref() == Some("my") && COMPANION.contains(&head.as_str()) {
+        found = order.iter().copied().find(|&e| {
+            doc.entities[e].mentions.iter().any(|&j| {
+                let o = &doc.mentions[j];
+                o.kind == Kind::Nominal && o.quote.is_none() && possessor_of(o).as_deref() == Some("my") && COMPANION.contains(&lexicon::singular(&o.head).as_str())
+            })
+        });
+    }
     // "I am Dr. Roylott", "this is the room": what the subject is; "he is
     // a hard man" only says what he is like, and "you are Holmes" names a
     // known person, who was found above
@@ -1671,6 +1753,7 @@ const OWNER_BONUS: f32 = 0.5;
 const TALK_GAP: usize = 12;
 const PREDICATE_THRESHOLD: f32 = 2.0;
 const JUST_SPOKE_BONUS: f32 = 2.0;
+const TURN_PENALTY: f32 = 1.0;
 
 fn role_score(r: Role) -> f32 {
     match r {
@@ -1819,6 +1902,26 @@ pub fn resolve(doc: &mut Doc) {
         } else {
             Vec::new()
         };
+        // (spoke_before, acted): who spoke the quote before this one, and who
+        // acted in narration between the two
+        let (spoke_before, acted): (Option<usize>, Option<usize>) = if p.speaker && p.quote.is_none() {
+            let this = doc.quotes.iter().position(|q| q.end.0 == p.sentence && q.end.1 <= p.start && q.parent.is_none());
+            this.and_then(|q| {
+                let r = (0..q).rev().find(|&r| doc.quotes[r].parent.is_none() && doc.quotes[q].start.0 - doc.quotes[r].end.0 <= 2)?;
+                // "He stepped forward, seized the poker" between the quotes:
+                // the one who acted is the one who goes on speaking
+                let actor = doc.mentions.iter().position(|m| {
+                    m.quote.is_none() && m.role == Role::Subject && is_person(m) && m.sentence > doc.quotes[r].end.0 && m.sentence < doc.quotes[q].start.0
+                });
+                Some(match actor {
+                    Some(a) => (None, Some(a)),
+                    None => (doc.quotes[r].speaker, None),
+                })
+            })
+            .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
         let just_spoke = if p.quote.is_none() && p.role == Role::Subject && !p.speaker {
             doc.quotes
                 .iter()
@@ -1883,10 +1986,10 @@ pub fn resolve(doc: &mut Doc) {
                     continue;
                 }
                 // "his hat" may be the subject's, but it is never the hat's
-                if Some(j) == p.np_parent || (!p.possessive && (Some(j) == own_subject || Some(j) == rel_head)) {
+                if Some(j) == p.np_parent || (!p.possessive && ((Some(j) == own_subject && !p.locative) || Some(j) == rel_head)) {
                     continue;
                 }
-                if !p.possessive && doc.clauses[p.clause].subject.is_some_and(|s| s != i && c.sentence == p.sentence && same(doc, s, j)) {
+                if !p.possessive && !p.locative && doc.clauses[p.clause].subject.is_some_and(|s| s != i && c.sentence == p.sentence && same(doc, s, j)) {
                     continue;
                 }
                 // "To Holmes she is always the woman": a phrase fronted in
@@ -1915,7 +2018,13 @@ pub fn resolve(doc: &mut Doc) {
                 }
                 // "his hat", "their master": the subject's before others'
                 let own = if p.possessive && Some(j) == own_subject && !c.indefinite { OWNER_BONUS } else { 0.0 };
-                let spoke = if just_spoke.is_some_and(|s| same(doc, s, j)) { JUST_SPOKE_BONUS } else { 0.0 };
+                let spoke = if just_spoke.is_some_and(|s| same(doc, s, j)) || acted.is_some_and(|a| same(doc, a, j)) {
+                    JUST_SPOKE_BONUS
+                } else if spoke_before.is_some_and(|s| same(doc, s, j)) {
+                    -TURN_PENALTY
+                } else {
+                    0.0
+                };
                 cands.push((j, score(doc, i, j) + own + spoke));
             }
         }
@@ -1947,7 +2056,7 @@ pub fn resolve(doc: &mut Doc) {
         // "It is fear", "It was the band!": "it" names what is just seen
         // or felt, so with nothing good before it the answer is what it
         // is said to be
-        if p.gender.is_none() && p.role == Role::Subject && !p.clausal && cands.first().is_none_or(|&(_, top)| top < PREDICATE_THRESHOLD)
+        if p.head == "it" && p.role == Role::Subject && !p.clausal && cands.first().is_none_or(|&(_, top)| top < PREDICATE_THRESHOLD)
             && let Some(n) = doc.mentions.iter().position(|c| c.sentence == p.sentence && c.clause == p.clause && c.start >= p.end && c.role == Role::Predicate && c.kind != Kind::Pronoun)
         {
             cands.insert(0, (n, PREDICATE_THRESHOLD));
