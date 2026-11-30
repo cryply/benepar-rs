@@ -372,7 +372,18 @@ and chains (5.2) use only clear resolutions.
   went on in another quote, "our new visitor" kept apart from "our
   visitor", "the beautiful creature" allowed as a person, and the gold
   aliases for Roylott as "our new visitor", "this apparition" and "the
-  old man", 91.1.
+  old man", 91.1. Then "said she" after an inverted quote, a quote
+  announced by a sentence ending in a colon, "My God!" not taken for an
+  address, a turn taken in narration ("I nodded") letting the other go
+  on, "my companion" and "my friend" as one person, "beside him" allowed
+  to be the subject, "said he" after somebody else spoke preferring the
+  other one unless somebody acted in between, and the gold corrected
+  ("He would see it through the ventilator" is Roylott): 90.7, with two
+  misses that moved from one place to another.
+- Second story gold corrected by hand on the person pronouns (the King
+  tears off the mask, "It must be recovered" is the photograph, the
+  housekeeper's mistress is Irene, "I thank your Majesty" is Holmes) and
+  aliases added for the disguises and descriptions: 72.0.
 - Tried and dropped, as they lost more than they won on the stories: a
   bonus for the entity mentioned most in the last 30 sentences; a bonus
   for a thing just introduced in the narration before a quote ("He threw
