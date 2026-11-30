@@ -304,14 +304,23 @@ fn attribute(doc: &mut Doc) {
                 // two people talking in turns: the speaker before the last
                 // one; a note that "says" something is not in the talk, and
                 // a talk retold inside a quote is a talk of its own
-                let talks = |p: usize| doc.quotes[p].speaker.filter(|&s| doc.quotes[p].parent == doc.quotes[q].parent && is_person(&doc.mentions[s]));
+                let talks = |p: usize| {
+                    doc.quotes[p].speaker.filter(|&s| {
+                        doc.quotes[p].parent == doc.quotes[q].parent
+                            && doc.quotes[q].start.0 - doc.quotes[p].end.0 <= TALK_GAP
+                            && is_person(&doc.mentions[s])
+                    })
+                };
                 let last = (0..q).rev().find_map(talks);
                 let before = (0..q).rev().filter_map(talks).find(|&s| last.is_some_and(|l| !same(doc, l, s)));
                 let last_quote = (0..q).rev().find(|&p| talks(p).is_some());
                 let last_addressee = last_quote.and_then(|p| doc.quotes[p].addressees.first().copied());
-                // "You did it nicely, Doctor": the one called by name answers
-                let called = last_quote.and_then(|p| {
-                    doc.quotes[p].addressees.iter().copied().find(|&a| (doc.mentions[a].role == Role::Vocative || doc.mentions[a].person == 2) && doc.mentions[a].quote == Some(p))
+                // "You did it nicely, Doctor": the one called by name
+                // answers, also when the speaker went on in another quote
+                let called = last_quote.and_then(|lp| {
+                    (0..=lp).rev().take_while(|&p| talks(p).is_some_and(|s| last.is_some_and(|l| same(doc, l, s)))).find_map(|p| {
+                        doc.quotes[p].addressees.iter().copied().find(|&a| (doc.mentions[a].role == Role::Vocative || doc.mentions[a].person == 2) && doc.mentions[a].quote == Some(p))
+                    })
                 });
                 match (last, before, last_addressee) {
                     (Some(_), _, _) if called.is_some() => called,
@@ -1506,6 +1515,7 @@ fn link(doc: &mut Doc, i: usize) {
     let head = lexicon::singular(&m.head);
     let recent = |e: usize| m.sentence - doc.mentions[*doc.entities[e].mentions.last().unwrap()].sentence <= 60;
     let definite = m.kind == Kind::Nominal && !m.indefinite && !m.negative;
+    let another = m.text.split_whitespace().any(|w| matches!(w.to_lowercase().as_str(), "new" | "other" | "another" | "next" | "second" | "third"));
     // entities by their last mention, latest first
     let mut order: Vec<usize> = (0..doc.entities.len()).filter(|&e| recent(e)).collect();
     order.sort_by_key(|&e| std::cmp::Reverse(*doc.entities[e].mentions.last().unwrap()));
@@ -1532,7 +1542,7 @@ fn link(doc: &mut Doc, i: usize) {
             let o = &doc.mentions[j];
             match m.kind {
                 Kind::Name => o.kind == Kind::Name && same_form(&o.head.to_lowercase(), &m.head.to_lowercase()) && fits,
-                Kind::Nominal if definite => {
+                Kind::Nominal if definite && !another => {
                     (o.kind == Kind::Nominal && o.role != Role::Vocative && lexicon::singular(&o.head) == head && o.number == m.number && possessor_of(o).is_none_or(|a| possessor_of(&m).is_none_or(|b| a == b)))
                         || (o.kind == Kind::Name && title_noun(o) == Some(head.as_str()))
                 }
@@ -1592,6 +1602,9 @@ fn is_person(m: &Mention) -> bool {
 fn agrees(doc: &Doc, p: &Mention, c: &Mention) -> bool {
     let cg = c.entity.and_then(|e| entity_gender(doc, e)).or_else(|| gender_of(doc, c));
     let person = c.entity.is_some_and(|e| entity_person(doc, e)) || is_person(c);
+    // "the beautiful creature against whom I was conspiring": a creature
+    // can be a person, and "it" as well
+    let creature = c.kind == Kind::Nominal && CREATURE.contains(&c.head.as_str());
     let place = c.entity.is_some_and(|e| entity_place(doc, e)) || c.class == Some(Class::Location);
     let neuter = matches!(p.head.as_str(), "it" | "its" | "itself" | "this" | "that" | "these" | "those");
     let plural = p.number == Number::Plural;
@@ -1628,7 +1641,7 @@ fn agrees(doc: &Doc, p: &Mention, c: &Mention) -> bool {
     match c.kind {
         Kind::Pronoun => cg == p.gender,
         Kind::Name => !place,
-        Kind::Nominal => person || cg.is_some(),
+        Kind::Nominal => person || creature || cg.is_some(),
     }
 }
 
@@ -1654,8 +1667,10 @@ fn inside_clause(doc: &Doc, clause: usize, ancestor: usize) -> bool {
 const LEARN_MARGIN: f32 = 0.5;
 const ENTITY_WEIGHT: f32 = 0.05;
 const OWNER_BONUS: f32 = 0.5;
+// sentences of narration after which a conversation is over
+const TALK_GAP: usize = 12;
 const PREDICATE_THRESHOLD: f32 = 2.0;
-const JUST_SPOKE_BONUS: f32 = 1.0;
+const JUST_SPOKE_BONUS: f32 = 2.0;
 
 fn role_score(r: Role) -> f32 {
     match r {
