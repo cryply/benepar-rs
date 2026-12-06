@@ -395,6 +395,21 @@ and chains (5.2) use only clear resolutions.
   "stared at" or "stood on". The misses left in this group need what a
   verb usually takes as its object, which is a matter of counts over a
   corpus, not of classes.
+- Readings (`--readings` with examples/pronoun_gold.rs): each sentence
+  parsed into its readings (src/readings.rs), and another reading than
+  the best taken only where a plural pronoun within the next three
+  sentences then refers to a coordination of people or things that only
+  that reading has, and no other pronoun nearby changes its antecedent.
+  "The cab and the landau with their steaming horses": with the phrase
+  attached to the landau, "their" is inside the coordination and cannot
+  refer to it; with the phrase attached to the coordination it can.
+  First story 91.1 (no reading taken), second 72.4 (two taken, both
+  right). Taking whichever reading lets the pronouns resolve with the
+  highest scores lost on both stories (down to 85.3 and 66.5): the scores
+  rise with any new candidate near a pronoun, and wrong trees offer as
+  many as right ones. Over all single changes of reading, the second
+  story could reach 75.2; about a third of those gains come from right
+  readings, the rest from trees that are wrong.
 - Tried and dropped, as they lost more than they won on the stories: a
   bonus for the entity mentioned most in the last 30 sentences; a bonus
   for a thing just introduced in the narration before a quote ("He threw

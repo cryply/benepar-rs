@@ -188,6 +188,107 @@ pub fn analyze(trees: &[Node], paragraphs: &[usize]) -> Doc {
     doc
 }
 
+const PLURAL_PRONOUNS: &[&str] = &["they", "them", "their", "theirs", "themselves"];
+
+// Coordinated noun phrases of a tree, as word spans [start, end), whose
+// conjuncts name people or things: "the cab and the landau", not "pain and
+// fear" (nothing a "they" in a story would mean).
+fn coordinations(t: &Node, at: &mut usize, out: &mut Vec<(usize, usize)>) {
+    match t {
+        Node::Leaf(..) => *at += 1,
+        Node::Phrase(l, kids) => {
+            let start = *at;
+            for k in kids {
+                coordinations(k, at, out);
+            }
+            let is_np = l.split("::").any(|p| p == "NP");
+            let joined = kids.iter().any(|k| matches!(k, Node::Leaf(t, _) if t == "CC"));
+            let head = |k: &Node| -> Option<String> {
+                match k {
+                    Node::Leaf(t, w) if t.starts_with("NN") => Some(w.to_lowercase()),
+                    Node::Phrase(l, kk) if l.split("::").any(|p| p == "NP") => kk.iter().rev().find_map(|x| match x {
+                        Node::Leaf(t, w) if t.starts_with("NN") => Some(w.to_lowercase()),
+                        _ => None,
+                    }),
+                    _ => None,
+                }
+            };
+            let abstract_conjunct = kids.iter().filter_map(head).any(|w| lexicon::class(&lexicon::singular(&w)) == Some(Class::Abstract));
+            if is_np && joined && !abstract_conjunct {
+                out.push((start, *at));
+            }
+        }
+    }
+}
+
+/// Analysis over several readings of each sentence (best first, as
+/// `Parser::parse_readings` gives them). The best reading is kept unless
+/// another one gives a plural pronoun within the next three sentences an
+/// antecedent the best one cannot: a coordination of people or things that
+/// only that reading has ("The cab and the landau with their steaming
+/// horses": with the phrase attached to the landau, "their" is inside the
+/// coordination and cannot point to it), while no other pronoun nearby
+/// changes its antecedent. A reading is not taken for scoring better, only
+/// for making a plural pronoun agree. Returns the analysis and, for each
+/// sentence, the reading taken.
+pub fn analyze_readings(readings: &[Vec<Node>], paragraphs: &[usize]) -> (Doc, Vec<usize>) {
+    const WINDOW: usize = 3;
+    let mut trees: Vec<Node> = readings.iter().map(|r| r[0].clone()).collect();
+    let mut chosen = vec![0; trees.len()];
+    let antecedents = |doc: &Doc| -> std::collections::HashMap<(usize, usize), Option<(usize, usize, usize)>> {
+        to_mentions(doc)
+            .into_iter()
+            .filter(|m| m.kind == mentions::Kind::Pronoun)
+            .map(|m| ((m.sentence, m.start), m.candidates.first().map(|c| (c.sentence, c.start, c.end))))
+            .collect()
+    };
+    let base = analyze(&trees, paragraphs);
+    let before = antecedents(&base);
+    let plural: Vec<(usize, usize)> = base
+        .mentions
+        .iter()
+        .filter(|m| m.kind == Kind::Pronoun && PLURAL_PRONOUNS.contains(&m.text.to_lowercase().as_str()))
+        .map(|m| (m.sentence, m.start))
+        .collect();
+    let mut changed = false;
+    for s in 0..trees.len() {
+        if !plural.iter().any(|(ps, _)| (s..=s + WINDOW).contains(ps)) {
+            continue;
+        }
+        let mut old = Vec::new();
+        coordinations(&readings[s][0], &mut 0, &mut old);
+        for (r, alt) in readings[s].iter().enumerate().skip(1) {
+            let mut new = Vec::new();
+            coordinations(alt, &mut 0, &mut new);
+            new.retain(|x| !old.contains(x));
+            if new.is_empty() {
+                continue;
+            }
+            trees[s] = alt.clone();
+            let after = antecedents(&analyze(&trees, paragraphs));
+            let mut agrees = false;
+            let mut elsewhere = false;
+            for (k, v) in &after {
+                if !(s..=s + WINDOW).contains(&k.0) || before.get(k) == Some(v) {
+                    continue;
+                }
+                match v {
+                    Some((cs, ci, cj)) if *cs == s && new.contains(&(*ci, *cj)) && plural.contains(k) => agrees = true,
+                    _ => elsewhere = true,
+                }
+            }
+            if agrees && !elsewhere {
+                chosen[s] = r;
+                changed = true;
+                break;
+            }
+            trees[s] = readings[s][0].clone();
+        }
+    }
+    let doc = if changed { analyze(&trees, paragraphs) } else { base };
+    (doc, chosen)
+}
+
 const SPEECH_VERBS: &[&str] = &[
     "said", "says", "say", "answered", "replied", "asked", "cried", "remarked", "observed", "continued", "added", "exclaimed",
     "murmured", "whispered", "shouted", "returned", "explained", "inquired", "demanded", "interrupted", "muttered", "declared",
@@ -2195,6 +2296,19 @@ mod tests {
     fn answer(d: &Doc, sentence: usize, word: &str) -> String {
         let p = d.mentions.iter().find(|m| m.sentence == sentence && m.kind == Kind::Pronoun && m.text.eq_ignore_ascii_case(word)).unwrap_or_else(|| panic!("{:?}", d.mentions.iter().map(|m| (m.sentence, m.text.clone(), m.kind)).collect::<Vec<_>>()));
         p.antecedent.map(|a| d.mentions[a].text.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_reading_is_taken_when_a_plural_pronoun_needs_it() {
+        let low = "(S (NP (NP (DT The) (NN cab)) (CC and) (NP (NP (DT the) (NN landau)) (PP (IN with) (NP (PRP$ their) (NNS horses))))) (VP (VBD waited)) (. .))";
+        let high = "(S (NP (NP (NP (DT The) (NN cab)) (CC and) (NP (DT the) (NN landau))) (PP (IN with) (NP (PRP$ their) (NNS horses)))) (VP (VBD waited)) (. .))";
+        let readings = vec![vec![parse(low).unwrap(), parse(high).unwrap()]];
+        let (d, chosen) = analyze_readings(&readings, &[]);
+        assert_eq!(chosen, [1]);
+        assert_eq!(answer(&d, 0, "their"), "The cab and the landau");
+        // a reading that changes nothing for a pronoun is not taken
+        let readings = vec![vec![parse(high).unwrap(), parse(low).unwrap()]];
+        assert_eq!(analyze_readings(&readings, &[]).1, [0]);
     }
 
     #[test]
