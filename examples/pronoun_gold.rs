@@ -94,6 +94,10 @@ struct Score {
     /// Use the second resolver (resolve.rs)
     #[arg(long)]
     new: bool,
+    /// With --new: parse each sentence into its readings and let the
+    /// resolver take another reading where a plural pronoun needs it
+    #[arg(long)]
+    readings: bool,
 }
 
 struct Doc {
@@ -101,7 +105,7 @@ struct Doc {
     all: Vec<Mention>,
 }
 
-fn parse(model_dir: &PathBuf, text_path: &PathBuf, threads: usize, new: bool) -> Result<Doc> {
+fn parse(model_dir: &PathBuf, text_path: &PathBuf, threads: usize, new: bool, readings: bool) -> Result<Doc> {
     let data = std::fs::read_to_string(text_path)?;
     let mut sents = Vec::new();
     let mut paragraphs = Vec::new();
@@ -111,6 +115,15 @@ fn parse(model_dir: &PathBuf, text_path: &PathBuf, threads: usize, new: bool) ->
     }
     let mut parser = model::Parser::load(model_dir).context("loading model")?;
     eprintln!("parsing {} sentences", sents.len());
+    if readings {
+        let mut all = Vec::new();
+        for s in &sents {
+            all.push(parser.parse_readings(s, 4, 4.0)?.trees.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
+        }
+        let (doc, chosen) = resolve::analyze_readings(&all, &paragraphs);
+        eprintln!("readings taken: {}", chosen.iter().filter(|r| **r > 0).count());
+        return Ok(Doc { sents, all: resolve::to_mentions(&doc) });
+    }
     let mut trees = Vec::new();
     for chunk in sents.chunks(200) {
         for r in parser.parse_sentences_lenient(chunk, 1, 1, threads) {
@@ -164,7 +177,7 @@ Give only the answer, no explanation.\n\n{context}\nMarked pronoun: {word}"
 }
 
 fn draft(a: Draft) -> Result<()> {
-    let doc = parse(&a.model_dir, &a.text, a.threads, a.new)?;
+    let doc = parse(&a.model_dir, &a.text, a.threads, a.new, false)?;
     let mut client = Client::from_env(&a.model, a.reasoning_effort.clone(), &a.cache, a.rpm, 512)?;
     let mut f = std::fs::File::create(&a.out)?;
     writeln!(f, "sentence\tword\tpronoun\tantecedent\tresolver")?;
@@ -217,7 +230,7 @@ fn canonical<'a>(aliases: &'a [Vec<String>], text: &str) -> Option<&'a str> {
 }
 
 fn score(a: Score) -> Result<()> {
-    let doc = parse(&a.model_dir, &a.text, a.threads, a.new)?;
+    let doc = parse(&a.model_dir, &a.text, a.threads, a.new, a.readings)?;
     let gold = std::fs::read_to_string(&a.gold)?;
     let aliases: Vec<Vec<String>> = gold
         .lines()
