@@ -214,7 +214,14 @@ fn coordinations(t: &Node, at: &mut usize, out: &mut Vec<(usize, usize)>) {
                 }
             };
             let abstract_conjunct = kids.iter().filter_map(head).any(|w| lexicon::class(&lexicon::singular(&w)) == Some(Class::Abstract));
-            if is_np && joined && !abstract_conjunct {
+            // the conjuncts are nouns or noun phrases, not "a child of forty,
+            // or thereabouts"; a clause or phrase after them may modify the
+            // whole
+            let nouns_only = kids.iter().all(|k| match k {
+                Node::Leaf(t, _) => t.starts_with("NN") || matches!(t.as_str(), "CC" | "," | ":" | "DT" | "JJ" | "PRP$" | "POS" | "CD"),
+                Node::Phrase(l, _) => !matches!(l.split("::").next().unwrap_or(""), "ADVP" | "ADJP" | "S" | "VP"),
+            });
+            if is_np && joined && !abstract_conjunct && nouns_only {
                 out.push((start, *at));
             }
         }
@@ -273,7 +280,8 @@ pub fn analyze_readings(readings: &[Vec<Node>], paragraphs: &[usize]) -> (Doc, V
                     continue;
                 }
                 match v {
-                    Some((cs, ci, cj)) if *cs == s && new.contains(&(*ci, *cj)) && plural.contains(k) => agrees = true,
+                    // the coordination may not hold the pronoun itself
+                    Some((cs, ci, cj)) if *cs == s && new.contains(&(*ci, *cj)) && plural.contains(k) && !(k.0 == s && (*ci..*cj).contains(&k.1)) => agrees = true,
                     _ => elsewhere = true,
                 }
             }
