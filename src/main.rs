@@ -20,6 +20,15 @@ struct Args {
     /// bracketing (attachment), more also varies the labels
     #[arg(long, default_value_t = 1)]
     label_variants: usize,
+    /// With -k: the k best readings instead of the k best trees. Readings
+    /// differ in what they say (attachment, part of speech, kind of
+    /// phrase), not in how a flat node is binarized or in one label
+    #[arg(long)]
+    readings: bool,
+    /// With --readings: leave out readings that score more than this below
+    /// the best tree
+    #[arg(long, default_value_t = 8.0)]
+    max_gap: f32,
     /// Score the parser on a treebank file or a directory of .mrg/.tree
     /// files and print EVALB-style precision, recall and F1
     #[arg(long, value_name = "FILE")]
@@ -302,7 +311,11 @@ fn main() -> Result<()> {
     };
     let mut parser = model::Parser::load(&args.model).context("loading model")?;
     let sents = if args.keep_hyphens { text::sentences_keep_hyphens(&text) } else { text::sentences(&text) };
-    let parses = parser.parse_sentences(&sents, args.k, args.label_variants, args.threads)?;
+    let parses = if args.readings {
+        sents.iter().map(|s| parser.parse_readings(s, args.k, args.max_gap)).collect::<Result<Vec<_>>>()?
+    } else {
+        parser.parse_sentences(&sents, args.k, args.label_variants, args.threads)?
+    };
     if args.pronominalize {
         let trees: Vec<_> = parses.iter().map(|p| p.trees[0].1.clone()).collect();
         let r = pronominalize::pronominalize(&trees, args.min_margin);

@@ -109,7 +109,11 @@ fn split_chunk(chunk: &str) -> Vec<String> {
     }
     loop {
         let core: String = chars[lo..hi].iter().collect();
-        if hi > lo && is_punct(chars[hi - 1]) {
+        // a closing single quote after a mark: "night?'" is night ? '
+        if hi > lo + 1 && chars[hi - 1] == '\'' && is_punct(chars[hi - 2]) {
+            hi -= 1;
+            suffix.push("'".into());
+        } else if hi > lo && is_punct(chars[hi - 1]) {
             // A trailing period stays on abbreviations and on numbers that
             // are not the end of the chunk ("3.5" but not "3.").
             if chars[hi - 1] == '.' && is_abbreviation(&core) {
@@ -390,6 +394,14 @@ mod tests {
             ["Dr.", "Smith", "met", "Mr.", "Jones", "in", "the", "U.S.", "last", "year", "."]
         );
         assert_eq!(words("See J. Smith et al.")[0], ["See", "J.", "Smith", "et", "al", "."]);
+    }
+
+    #[test]
+    fn closing_single_quote_after_a_mark() {
+        let w = words("\"'Why not?' said she. 'It is late.' He left.");
+        assert_eq!(w.len(), 3);
+        assert_eq!(w[0], ["\"", "'", "Why", "not", "?", "'", "said", "she", "."]);
+        assert_eq!(w[1], ["'", "It", "is", "late", ".", "'"]);
     }
 
     #[test]

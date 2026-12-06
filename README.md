@@ -31,6 +31,42 @@ best labels.
 $ benepar-rs --model ./benepar_en3 -k 3 --scores "I saw the man with the telescope."
 ```
 
+Many of those trees say the same thing: one flat phrase can be binarized in
+several ways, and two trees may differ in one label only. `--readings` makes
+`-k N` print the N best readings instead, trees that differ in what they
+say:
+
+- where a phrase attaches ("with the telescope" to "saw" or to "the man",
+  "who was on the balcony" to "the servant" or to "the actress");
+- which part of speech a word takes, where WordNet allows another one ("I
+  saw her duck": the bird or the movement);
+- which kind of phrase a group of words is ("Visiting relatives can be
+  boring": the relatives or the visiting);
+- how far a modifier reaches over a coordination ("the old men and women":
+  (the old men) and (women), or the old (men and women)), which the
+  treebank leaves flat and the model never brackets on its own.
+
+Each alternative is the best tree under one constraint: a phrase the best
+tree does not have is forced in, or one it has is forbidden or given another
+label. Spans are forced only where some tree that scores within
+`--max-gap` (default 8) of the best one has them (max-marginals from one
+inside and one outside pass). Alternatives with a phrase that cannot be what
+its label says (a noun phrase with no noun, a clause with no verb phrase, a
+determiner left outside any noun phrase) are dropped, and trees that only
+add a verb phrase or clause inside one of its own kind (adjunction) are one
+reading.
+
+```
+$ benepar-rs --model ./benepar_en3 -k 3 --scores --readings "I saw the man with the telescope."
+```
+
+`data/ambiguous.tsv` has 44 sentences with two known readings each
+(attachment, part of speech, coordination, relative clauses, garden paths);
+`cargo run --release --example ambig -- --model-dir ./benepar_en3
+data/ambiguous.tsv` shows which readings are found and at what rank.
+`data/pos.txt` lists the words WordNet 3.0 has in more than one part of
+speech, built by `tools/wordnet_pos.py`.
+
 ## JSON output and library use
 
 `--json` prints one JSON object per sentence with the words, the predicted

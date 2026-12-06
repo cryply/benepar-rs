@@ -16,6 +16,7 @@ pub mod lexicon;
 pub mod mentions;
 pub mod model;
 pub mod pronominalize;
+pub mod readings;
 pub mod resolve;
 pub mod skeleton;
 #[allow(dead_code)]
@@ -88,6 +89,24 @@ impl Parser {
                 break;
             }
         }
+        Ok(Parse { words: sent.words.clone(), tags: out.tags, trees })
+    }
+
+    /// Parse one tokenized sentence into up to `k` readings: trees that
+    /// differ in what they say (attachment, part of speech, kind of
+    /// phrase), best first, each within `max_gap` of the best tree's score.
+    pub fn parse_readings(&mut self, sent: &Sentence, k: usize, max_gap: f32) -> Result<Parse> {
+        let out = self.parse(&sent.words, &sent.space_after)?;
+        let leaves: Vec<Node> = sent
+            .words
+            .iter()
+            .zip(&out.tags)
+            .map(|(w, t)| Node::leaf(t, w))
+            .collect();
+        let trees = readings::readings(&out.scores, &self.labels, &leaves, self.force_root, k.max(1), max_gap)
+            .into_iter()
+            .map(|r| (r.score, r.tree))
+            .collect();
         Ok(Parse { words: sent.words.clone(), tags: out.tags, trees })
     }
 
