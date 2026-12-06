@@ -1,0 +1,46 @@
+# type	sentence	reading A	reading B	gloss A / gloss B
+# a reading is constraints separated by " | ": LABEL:words says those words form a phrase with that label, -:words says they form none
+pp	I saw the man with the telescope .	NP:the man with the telescope	-:the man with the telescope	the man has the telescope / seen through the telescope
+pp	I shot an elephant in my pajamas .	NP:an elephant in my pajamas	-:an elephant in my pajamas	the elephant wore them / I wore them
+pp	She hit the man with the umbrella .	NP:the man with the umbrella	-:the man with the umbrella	the man held it / she hit with it
+pp	The police shot the rioters with guns .	NP:the rioters with guns	-:the rioters with guns	armed rioters / shot using guns
+pp	Enraged cow injures farmer with ax .	NP:farmer with ax	-:farmer with ax	farmer had the ax / cow used the ax
+pp	We painted the wall with cracks .	NP:the wall with cracks	-:the wall with cracks	the wall had cracks / painted using cracks
+pp	He ate the pizza with the anchovies .	NP:the pizza with the anchovies	-:the pizza with the anchovies	pizza topped with them / ate using them
+pp	Look at the dog with one eye .	NP:the dog with one eye	-:the dog with one eye	one-eyed dog / look with one eye
+pp	The man saw the boy with the dog .	NP:the boy with the dog	-:the boy with the dog	the boy had the dog / saw him with his dog along
+pp	Put the block in the box on the table .	NP:the block in the box	NP:the box on the table	block in the box goes on the table / block goes into the box on the table
+pp	We discussed the plan in the meeting .	NP:the plan in the meeting	-:the plan in the meeting	the plan made in the meeting / discussed during the meeting
+pp	They saw the Grand Canyon flying to Chicago .	NP:the Grand Canyon flying to Chicago	-:the Grand Canyon flying to Chicago	the canyon was flying / they were flying
+pp	Miners refuse to work after death .	VP:work after death	-:work after death	work once dead / refuse after a death
+pp	I said I would call on Monday .	S:I would call on Monday	-:I would call on Monday	the call is on Monday / the saying was on Monday
+pp	Mary told John she would leave yesterday .	S:she would leave yesterday	-:she would leave yesterday	leaving yesterday / telling yesterday
+pp	I saw the man on the hill with a telescope .	NP:the hill with a telescope | PP:on the hill with a telescope	-:the hill with a telescope	the hill has a telescope / someone has the telescope
+pp	The professor said on Monday he would give an exam .	S:on Monday he would give an exam	-:on Monday he would give an exam	exam on Monday / saying on Monday
+pos	I saw her duck .	NP:her duck	NP:her | VP:duck	the bird she owns / she ducked
+pos	We saw her duck under the table .	NP:her duck	NP:her | VP:duck under the table	her bird under the table / she ducked under it
+pos	Time flies like an arrow .	NP:Time flies | VP:like an arrow	NP:Time | VP:flies like an arrow	a kind of fly likes arrows / time passes quickly
+pos	Fruit flies like a banana .	NP:Fruit flies | VP:like a banana	NP:Fruit | VP:flies like a banana	insects like bananas / fruit flies through the air
+pos	They are cooking apples .	NP:cooking apples	VP:cooking apples	apples for cooking / they are cooking them
+pos	The old man the boats .	NP:The old | VP:man the boats	NP:The old man	the old people crew the boats / an old man (no verb)
+pos	The complex houses married and single soldiers .	NP:The complex | VP:houses married and single soldiers	NP:The complex houses	the complex gives housing / houses of the complex
+pos	British left waffles on Falklands .	NP:British left | VP:waffles on Falklands	NP:British | VP:left waffles on Falklands	the British Left waffles / the British left waffles behind
+pos	Eye drops off shelf .	NP:Eye drops	NP:Eye | VP:drops off shelf	eye drops are off the shelf / an eye drops off
+pos	Teacher strikes idle kids .	NP:Teacher strikes | VP:idle kids	NP:Teacher | VP:strikes idle kids	strikes by teachers idle kids / a teacher hits idle kids
+pos	Juvenile court to try shooting defendant .	NP:shooting defendant	VP:shooting defendant	the defendant who shot / to try shooting the defendant
+pos	Squad helps dog bite victim .	NP:dog bite victim	NP:dog | VP:bite victim	the victim of a dog bite / helps the dog bite a victim
+pos	He fed her cat food .	NP:her cat food	NP:her | NP:cat food	food of her cat / fed her with cat food
+pos	Red tape holds up new bridge .	PRT:up	PP:up new bridge	delays the bridge / holds something up on the bridge
+pos	He looked up the street .	PP:up the street	PRT:up	looked along the street / searched for it in a list
+pos	Visiting relatives can be boring .	NP:Visiting relatives	S:Visiting relatives	relatives who visit / the act of visiting them
+pos	Flying planes can be dangerous .	NP:Flying planes	S:Flying planes	planes that fly / the act of flying them
+pos	They can fish .	NP:fish	VP:fish	they put fish in cans / they are able to fish
+pos	The prime number few .	NP:The prime | VP:number few	NP:The prime number	the best people are few / the prime number (no verb)
+pos	While the man hunted the deer ran into the woods .	VP:hunted the deer	NP:the deer ran into the woods	he hunted the deer (no subject for ran) / the deer ran
+pos	The horse raced past the barn fell .	NP:The horse raced past the barn	VP:raced past the barn fell	the horse that was raced fell / (no reading)
+coord	The old men and women left .	NML:men and women	NP:The old men	old applies to both / only men are old
+coord	I like green apples and pears .	NP:apples and pears	NP:green apples	both are green / only apples are green
+coord	She said he left and I stayed .	S:he left and I stayed	-:he left and I stayed	she said both / she said only he left
+rel	Someone shot the servant of the actress who was on the balcony .	NP:the actress who was on the balcony | PP:of the actress who was on the balcony	-:the actress who was on the balcony	the actress was there / the servant was there
+rel	I met the daughter of the colonel who was standing on the balcony .	NP:the colonel who was standing on the balcony | PP:of the colonel who was standing on the balcony	-:the colonel who was standing on the balcony	the colonel was standing / the daughter was standing
+rel	The man told the woman that he loved a story .	NP:the woman that he loved	-:the woman that he loved	told a story to the woman he loved / told her that he loved a story
